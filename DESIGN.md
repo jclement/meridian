@@ -1,0 +1,326 @@
+# mapsrv — design
+
+A self-hosted map backend for Jeff's other apps: vector tiles, turn-by-turn routing and
+elevation, behind API keys, with an admin UI that shows usage and runs data refreshes.
+Deployed as a Docker Compose stack on one VM, exposed through a Cloudflare tunnel.
+Initial coverage: North America.
+
+This document is the spec for the first build. Where it says **must**, that is a decision
+already made with Jeff; where it says **suggest**, the implementer may choose otherwise and
+record why here.
+
+## 1. Decisions (made with Jeff, 2026-12-14)
+
+1. **Vector tiles only.** No server-side raster rendering. Clients use MapLibre GL (web) or a
+   MapLibre/Mapbox mobile SDK. mapsrv therefore must also serve what a vector client needs:
+   style JSON, glyphs (fonts) and sprites. Raster can be added later as a sidecar.
+2. **No geocoding in v1.** Leave a clean seam (a `geocode` endpoint group in the access
+   policy, a slot in compose) so Photon can be added later.
+3. **Routing: Valhalla.** Its native API is passed through; an OSRM-compatible route endpoint
+   is provided via Valhalla's `format=osrm`.
+4. **Elevation: Copernicus GLO-90 (90 m).** Used three ways: Valhalla's elevation data (route
+   grades, `/height`), a raster-DEM terrain tileset for hillshade/3D, and a point/line
+   elevation API.
+5. **Go** for everything we write: one module, one binary with subcommands (`mapsrv serve`,
+   `mapsrv worker`, `mapsrv admin …`). SQLite via `modernc.org/sqlite` (CGO off).
+6. **Admin auth:** username `admin`, password from `MAPSRV_ADMIN_PASSWORD`. No users table.
+7. **Docker Compose**, behind a Cloudflare tunnel (cloudflared runs in the stack). No ports
+   published to the internet by default.
+8. **Standards-compatible APIs** wherever a standard exists (XYZ tiles, TileJSON 3.0,
+   MapLibre style spec, Valhalla API, OSRM route v1, Open-Elevation lookup).
+9. **`/AGENTS.md`** in the repo explains to an AI agent how to consume every API, and the
+   running server serves the same file at `GET /AGENTS.md` (with the public base URL filled in).
+
+## 2. Architecture
+
+```
+            Cloudflare (edge cache for tiles/fonts/styles)
+                         │  tunnel
+┌────────────────────────┼─────────────────────────────────────────────┐
+│ compose                ▼                                             │
+│  cloudflared ──► mapsrv serve (:8080)                                │
+│                   ├─ /tiles, /styles, /fonts, /sprites  ◄─ PMTiles   │
+│                   ├─ /route, /valhalla/*, /osrm/*  ──► valhalla:8002 │
+│                   ├─ /elevation, /api/v1/lookup    ──► valhalla:8002 │
+│                   ├─ /admin (embedded SPA) + /admin/api              │
+│                   └─ SQLite /data/mapsrv.db (keys, stats, jobs)      │
+│                                                                      │
+│  mapsrv worker   ── polls jobs table, builds datasets into /data     │
+│                     (planetiler, osmium, valhalla_build_*, gdal)     │
+│                                                                      │
+│  valhalla        ── valhalla_service on /data/valhalla/current,      │
+│                     restarted by a tiny supervisor on generation flip│
+└──────────────────────────────────────────────────────────────────────┘
+                     shared volume: ./data  (bind mount)
+```
+
+- **`mapsrv serve`** (image `ghcr.io/jclement/mapsrv`, distroless or alpine): all public HTTP,
+  auth, rate limiting, stats, admin UI. Reads PMTiles directly with
+  `github.com/protomaps/go-pmtiles` (no tile server process). Reverse-proxies routing and
+  elevation to Valhalla.
+- **`mapsrv worker`** (image `ghcr.io/jclement/mapsrv-worker`, based on the official
+  Valhalla image plus a JRE + Planetiler jar, `osmium-tool`, GDAL, `pmtiles` CLI): long-lived,
+  polls the `jobs` table, runs builds. It never serves traffic. Keeping heavy tools out of the
+  serve image keeps the internet-facing container small.
+- **valhalla** (official image, `ghcr.io/valhalla/valhalla`): serves from
+  `/data/valhalla/current` (a symlink). A small entrypoint script watches
+  `/data/valhalla/GENERATION` and restarts `valhalla_service` when it changes. Brief routing
+  downtime on swap is acceptable in v1; the gateway returns 503 with `Retry-After` while
+  Valhalla is unready.
+- No Docker socket is mounted anywhere. Coordination is only through the shared SQLite file
+  (WAL mode) and the `./data` filesystem.
+
+## 3. Data layout
+
+```
+data/
+  mapsrv.db                       SQLite (WAL)
+  sources/                        downloaded inputs (cache, reusable between builds)
+    osm/<extract>.osm.pbf
+    dem/copernicus-90/<tile>.tif
+  builds/<job-id>/                scratch for an in-progress build; deleted on finish
+  tiles/
+    basemap/<generation>.pmtiles
+    basemap/current -> <generation>.pmtiles
+    terrain/<generation>.pmtiles
+    terrain/current -> …
+  valhalla/
+    <generation>/valhalla_tiles.tar (+ config)
+    current -> <generation>
+    GENERATION
+  elevation/hgt/…                 Skadi-layout HGT tiles for Valhalla (built from GLO-90)
+  assets/                         styles, glyph PBFs, sprites (seeded from the image)
+```
+
+A *generation* is an ISO timestamp + short id. **Atomic publish:** a build writes into
+`builds/<job>/`, validates, moves the result to `<generation>`, flips the `current` symlink
+(rename of a temp symlink), records the generation in SQLite. The serve process reopens the
+PMTiles archive when it sees a new generation (poll the DB or the symlink target, every ~10 s).
+Keep the previous generation until the next successful build (rollback = flip the symlink
+back, exposed as an admin action), then delete older ones.
+
+## 4. Datasets and the refresh workflow
+
+**Coverage** is a set of Geofabrik extracts chosen in the admin UI (from
+`https://download.geofabrik.de/index-v1.json`, shown as polygons on a map). Default:
+`north-america`. If several are chosen they are merged with `osmium merge` into one PBF.
+
+**Datasets** (each a row in `datasets`, each independently refreshable):
+
+| Dataset | Inputs | Build | Output |
+|---|---|---|---|
+| `basemap` | coverage PBF | Planetiler, OpenMapTiles schema, z0–14 | `tiles/basemap/*.pmtiles` |
+| `routing` | coverage PBF + elevation HGT | `valhalla_build_config`, `valhalla_build_admins`, `valhalla_build_timezones`, `valhalla_build_tiles`, `valhalla_build_extract` | `valhalla/<gen>/` |
+| `elevation` | Copernicus GLO-90 tiles intersecting coverage bbox | GDAL → (a) 1201×1201 Skadi HGT for Valhalla, (b) Mapbox Terrain-RGB raster-DEM tiles z0–11 (512 px suggested) → PMTiles | `elevation/hgt/`, `tiles/terrain/*.pmtiles` |
+
+Dependency: `routing` uses the current `elevation` output if present (grades and `/height`);
+building elevation first is the default order for a full refresh.
+
+**Freshness:** each dataset has a schedule (cron expression, default monthly, 1st at 03:00
+local), a "build now" button, and shows: current generation, OSM data timestamp (from the PBF
+header `osmosis_replication_timestamp`, or the Geofabrik index date), build duration, size on
+disk, and age. Geofabrik downloads are conditional (ETag / `If-Modified-Since`); if the
+source hasn't changed and the dataset is current, a scheduled build is skipped and logged.
+
+**Jobs** table: queued → running → succeeded / failed / cancelled, with step-level progress
+(`download`, `merge`, `build`, `validate`, `publish`), a log file under
+`data/builds/<job>/job.log` streamed to the admin UI (SSE), and cancel support. One job runs
+at a time (builds are RAM-hungry). A job that is `running` when the worker starts is marked
+failed (crash recovery).
+
+**Validation before publish** (must): basemap — the PMTiles header bounds intersect the
+coverage and a known tile decodes; routing — start a temporary `valhalla_service` on a spare
+port (or use `valhalla_run_route`) and route between two points inside coverage;
+elevation — sample a known point and get a plausible value. Failure leaves `current`
+untouched.
+
+**Disk guard:** before a build, check free space against an estimate (≈ 3× the input PBF for
+basemap+routing, plus the DEM size); refuse with a clear message rather than filling the disk.
+
+## 5. Public HTTP API
+
+All paths are under the public base URL (`MAPSRV_PUBLIC_URL`, e.g. `https://maps.example.com`).
+Every endpoint group has an access policy (§6). CORS is enabled for allowed origins.
+
+### Tiles (group `tiles`)
+- `GET /tiles/{tileset}.json` — TileJSON 3.0.0. `tiles` URLs carry the caller's `key` query
+  param through, so a client only needs the TileJSON URL (or style URL) with a key.
+- `GET /tiles/{tileset}/{z}/{x}/{y}.{ext}` — `basemap` → `.mvt` (also accept `.pbf`),
+  gzip-encoded as stored, `Content-Type: application/vnd.mapbox-vector-tile`;
+  `terrain` → `.webp` or `.png` as built. 204 for an empty tile inside bounds, 404 outside.
+- `Cache-Control: public, max-age=86400, stale-while-revalidate=604800`; `ETag` derived
+  from the generation + tile id.
+
+### Styles, fonts, sprites (group `tiles`)
+- `GET /styles` — list. `GET /styles/{name}/style.json` — MapLibre style with `sources`,
+  `glyphs` and `sprite` rewritten to this server's URLs (and the caller's key).
+- Ship at least: a light, a dark and an "outdoor" style (hillshade from `terrain`) that are
+  compatible with the OpenMapTiles schema **and whose licences allow redistribution**
+  (e.g. OSM Bright/Positron/Dark Matter family from OpenMapTiles — check each licence and
+  record it in `assets/LICENSES.md`; do not use MapTiler-only styles).
+- `GET /fonts/{fontstack}/{range}.pbf` — glyph PBFs (Noto Sans family suggested, from
+  openmaptiles/fonts). Comma-separated fontstacks fall back in order.
+- `GET /sprites/{name}{@2x}.{json,png}`.
+
+### Routing (group `routing`)
+- `POST|GET /valhalla/{action}` — pass-through to Valhalla for `route`, `optimized_route`,
+  `sources_to_targets`, `isochrone`, `trace_route`, `trace_attributes`, `locate`, `height`,
+  `status`, `expansion`. Request/response bodies untouched except stripping our auth params.
+  Deny anything else.
+- `GET /osrm/route/v1/{profile}/{coords}` — OSRM-compatible: translate profile
+  (`driving`/`car`→`auto`, `cycling`/`bike`→`bicycle`, `walking`/`foot`→`pedestrian`),
+  coordinates, `steps`, `alternatives`, `overview`, `geometries` to a Valhalla request with
+  `format=osrm`, return Valhalla's OSRM-shaped JSON. Enough for OSRM clients and
+  MapLibre Navigation / Ferrostar-style SDKs.
+- Guard rails: configurable max locations, max route distance, max isochrone contours/time
+  (Valhalla's own `service_limits` in its config, set from mapsrv config).
+
+### Elevation (group `elevation`)
+- `GET /elevation/v1/point?lat=&lon=` → `{ "lat", "lon", "elevation_m" }`.
+- `POST /elevation/v1/profile` — body `{ "points": [[lon,lat],…] }` or
+  `{ "polyline6": "…" }`, optional `resample_m`; returns elevations and cumulative distance
+  (backed by Valhalla `/height` with `range: true`).
+- `GET|POST /api/v1/lookup` — Open-Elevation-compatible (`?locations=lat,lon|lat,lon`, or
+  JSON body `{ "locations": [{ "latitude", "longitude" }] }`).
+- The terrain tileset (`/tiles/terrain/…`) is the bulk alternative for clients that want to
+  sample locally.
+
+### Meta (always public)
+- `GET /healthz` (process up), `GET /readyz` (datasets loaded + Valhalla reachable),
+  `GET /AGENTS.md`, `GET /` — a small public landing page with a MapLibre map of the
+  coverage using our own tiles (shows only if `tiles` is public, else a short text page).
+
+### Errors
+JSON `{ "error": { "code": "…", "message": "…" } }` with proper status codes
+(401 missing/invalid key, 403 key not allowed for group/origin, 429 with `Retry-After`,
+503 dataset not loaded / Valhalla restarting). Valhalla's own error bodies pass through on
+`/valhalla/*`.
+
+## 6. Access control
+
+- **Endpoint groups:** `tiles`, `routing`, `elevation` (and reserved `geocode`). Each has a
+  policy: `public` (no key needed; a key, if given, is still counted against) or `key`.
+  Defaults: all `key`. Set in the admin UI; stored in SQLite.
+- **API keys:** format `msk_` + 32 random base62 chars. Only a SHA-256 hash and an 8-char
+  prefix are stored; the full key is shown once at creation. Fields: name, note, groups
+  allowed, allowed origins (exact or `*.example.com`; empty = any; checked against `Origin`
+  then `Referer`), rate limit (requests/minute, default 600 for tiles-heavy use), enabled,
+  created, last used, expires (optional).
+- Key accepted from `?key=`, `Authorization: Bearer`, or `X-API-Key`. The query form is what
+  makes style/tile URLs work in browsers.
+- **Rate limiting:** in-memory token bucket per key, and per client IP for public access
+  (configurable, default 1200/min). Client IP from `CF-Connecting-IP` only when
+  `MAPSRV_TRUST_CLOUDFLARE=true`, else the socket address.
+- **Cache caveat (document it):** Cloudflare caches tile responses by full URL including the
+  key, so revoking a key does not purge copies already at the edge until `max-age` expires.
+
+## 7. Usage stats and the heatmap
+
+Never write a row per tile request. The serve process aggregates in memory and flushes every
+60 s (and on shutdown) into rollup tables:
+
+- `usage_hourly(hour, key_id NULL=public, grp, status_class, country, requests, bytes)` —
+  country from `CF-IPCountry` (when trusted), else `XX`.
+- `tile_heat(day, z8_x, z8_y, requests)` — every tile request attributed to its z8 ancestor
+  (higher z clamped; z<8 spread to its z8 children is unnecessary — attribute to the
+  tile's centre). This is "what's being downloaded, where".
+- `route_heat(day, z8_x, z8_y, requests)` — origin point of routing requests.
+- `origin_country_daily(day, country, requests)` — "who is downloading from where".
+- Retention: hourly rows 90 days, heat rows 365 days (configurable), pruned daily.
+
+**Admin dashboard** shows: requests over time by group (stacked), by key (top N), status mix,
+bytes served, a world map (our own vector tiles, dark style) with toggleable heatmap layers
+(tile heat, route heat; time window selector: 24 h / 7 d / 30 d / all), a choropleth or ranked
+list of requester countries, and the coverage polygons + dataset status cards (generation,
+data age, size, next scheduled refresh).
+
+## 8. Admin UI
+
+- At `/admin`, a React + Vite + Tailwind v4 SPA embedded with `//go:embed` (house style: dense,
+  good-looking; see Jeff's `web-apps` conventions). JSON API under `/admin/api/*`.
+- Login form → `admin` + `MAPSRV_ADMIN_PASSWORD` (constant-time compare), signed session
+  cookie (`HttpOnly`, `Secure` when the public URL is https, `SameSite=Strict`), 7-day
+  expiry, signing key from `MAPSRV_SESSION_SECRET` (generated and persisted in the DB if
+  unset). Failed-login throttling per IP.
+- Pages: **Dashboard** (§7), **Datasets** (status, schedule editor, build now, rollback, job
+  history with live log), **Coverage** (Geofabrik region picker on a map; shows estimated
+  download size and estimated disk/RAM for the selection), **API keys** (create/edit/disable,
+  per-key usage sparkline), **Access** (per-group public/key policy, rate limits, CORS),
+  **System** (disk free per data dir, memory, Valhalla status, versions, config summary).
+- `mapsrv admin create-key --name … --groups tiles,routing` CLI for scripting.
+
+## 9. Configuration (environment)
+
+| Var | Default | Notes |
+|---|---|---|
+| `MAPSRV_ADMIN_PASSWORD` | — (required) | admin login |
+| `MAPSRV_PUBLIC_URL` | `http://localhost:8080` | used in TileJSON, styles, AGENTS.md |
+| `MAPSRV_LISTEN` | `:8080` | |
+| `MAPSRV_DATA_DIR` | `/data` | |
+| `MAPSRV_VALHALLA_URL` | `http://valhalla:8002` | |
+| `MAPSRV_TRUST_CLOUDFLARE` | `false` | trust `CF-Connecting-IP` / `CF-IPCountry` |
+| `MAPSRV_SESSION_SECRET` | generated | |
+| `MAPSRV_WORKER_THREADS` | all cores | passed to builders |
+| `MAPSRV_WORKER_JAVA_XMX` | `16g` | Planetiler heap |
+| `MAPSRV_LOG_LEVEL` | `info` | `slog` JSON logs |
+| `TUNNEL_TOKEN` | — | cloudflared (compose only) |
+
+Everything else (schedules, coverage, policies, limits) lives in SQLite and is edited in the
+admin UI.
+
+## 10. Sizing (estimates — validate on the first real build and update this table)
+
+For **North America** with the decisions above (vector only, no geocoder, 90 m DEM):
+
+| Item | Disk | Build RAM | Build time (16 vCPU) |
+|---|---|---|---|
+| OSM extract (PBF) | ~15 GB | — | download |
+| Basemap PMTiles z0–14 | ~20–30 GB | ~16 GB heap | ~1 h |
+| Valhalla graph | ~25–35 GB | 16–32 GB | 3–6 h |
+| Elevation (HGT + terrain PMTiles z0–11) | ~20–40 GB | 4–8 GB | 1–2 h |
+| **Live total** | **~80–120 GB** | | |
+| During a refresh (old + new + scratch) | **~250–300 GB peak** | | |
+
+**Recommended VM:** 8–16 vCPU, **32 GB RAM**, **500 GB NVMe**. Serving alone needs ~4–8 GB
+RAM (PMTiles and the Valhalla tar are memory-mapped; more RAM = more page cache = faster).
+Adding Photon later: +~60–100 GB disk, +8 GB RAM. 30 m DEM instead: +~200 GB.
+
+## 11. Project layout (suggested)
+
+```
+cmd/mapsrv/            main: serve | worker | admin subcommands (cobra)
+internal/config/       env parsing
+internal/db/           SQLite open, migrations (embedded SQL), queries
+internal/auth/         API keys, policies, rate limiter, admin session
+internal/tiles/        PMTiles readers, generation reload, TileJSON
+internal/styles/       style/font/sprite serving and URL rewriting
+internal/routing/      Valhalla proxy, OSRM translation
+internal/elevation/    point/profile/lookup handlers
+internal/stats/        in-memory aggregator, flusher, rollup queries
+internal/jobs/         job queue, scheduler (cron), worker loop
+internal/build/        basemap / routing / elevation builders, validation, publish
+internal/geofabrik/    index fetch, conditional download
+internal/server/       router, middleware, error envelope
+web/admin/             React SPA (Vite) → built into internal/server/static
+assets/                styles, fonts, sprites, LICENSES.md
+deploy/                docker-compose.yml, valhalla entrypoint, .env.sample
+docker/                Dockerfile (serve), Dockerfile.worker
+```
+
+## 12. Testing
+
+- Unit tests for: key hashing/validation, policy decisions, origin matching, rate limiter,
+  OSRM→Valhalla translation (golden JSON), stats aggregation + z8 attribution, style URL
+  rewriting, TileJSON generation, job state machine, symlink publish/rollback.
+- An integration test (`mise run test:e2e`, not part of `check`) that builds a tiny extract
+  (e.g. Geofabrik `europe/monaco` or a small US state) through the real worker image, starts
+  the stack, and hits one endpoint of each group.
+- A small committed fixture PMTiles (a few tiles) so tile handlers are tested without a build.
+
+## 13. Known limitations / later
+
+- Valhalla restarts on routing-data swap (seconds of 503s). Later: blue/green two processes.
+- No raster tiles, no geocoding (seams left for both).
+- Single VM, single worker, one job at a time.
+- Edge-cached tiles survive key revocation until expiry (§6).
+- No OSM minutely diffs; freshness is rebuild-based (Geofabrik extracts update daily).

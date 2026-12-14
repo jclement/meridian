@@ -1,0 +1,113 @@
+# AGENTS.md — using mapsrv
+
+> Keep this file accurate: it is served by every mapsrv instance at `GET /AGENTS.md` with
+> `{{BASE_URL}}` replaced by the instance's public URL. An agent in another project should be
+> able to integrate maps, routing and elevation from this page alone. When an endpoint changes,
+> update this file in the same commit.
+
+mapsrv is a self-hosted map backend: **vector tiles** (OpenMapTiles schema), **routing**
+(Valhalla, plus an OSRM-compatible endpoint) and **elevation** (Copernicus 90 m). Coverage is
+limited to the regions the operator has loaded (initially North America); requests outside it
+return 404 (tiles) or a Valhalla "no route" error.
+
+Base URL: `{{BASE_URL}}`
+
+## Authentication
+
+Most endpoints need an API key (`msk_…`). Pass it any of these ways:
+
+- query string `?key=msk_…` — use this for anything a browser/map library fetches
+  (styles, TileJSON, tiles, fonts);
+- header `Authorization: Bearer msk_…`;
+- header `X-API-Key: msk_…`.
+
+A key can be limited to some endpoint groups (`tiles`, `routing`, `elevation`) and to some
+browser origins. Ask the operator for a key; never commit one — read it from the app's env
+(suggested name: `MAPSRV_API_KEY`). Errors are JSON:
+`{"error":{"code":"…","message":"…"}}` — 401 missing/bad key, 403 not allowed, 429 slow down
+(honour `Retry-After`), 503 data loading.
+
+## Show a map (MapLibre GL JS)
+
+```js
+const map = new maplibregl.Map({
+  container: "map",
+  style: `{{BASE_URL}}/styles/light/style.json?key=${KEY}`,
+  center: [-114.07, 51.05], zoom: 10,
+});
+```
+
+Styles: `GET /styles` lists them (e.g. `light`, `dark`, `outdoor`). The style JSON already
+points its sources, glyphs and sprites back at mapsrv with your key — you only supply the style
+URL. Mobile (MapLibre Native iOS/Android) takes the same style URL.
+
+Building your own style: use the TileJSON source
+`{{BASE_URL}}/tiles/basemap.json?key=KEY` (vector, OpenMapTiles layers: `water`,
+`landcover`, `landuse`, `park`, `boundary`, `transportation`, `transportation_name`,
+`building`, `place`, `poi`, `housenumber`, …), glyphs
+`{{BASE_URL}}/fonts/{fontstack}/{range}.pbf?key=KEY`.
+
+3D terrain / hillshade: raster-DEM source
+`{{BASE_URL}}/tiles/terrain.json?key=KEY` (`encoding: "mapbox"`).
+
+Raw tiles: `GET /tiles/basemap/{z}/{x}/{y}.mvt` (z0–14; overzoom client-side beyond 14),
+`GET /tiles/terrain/{z}/{x}/{y}.webp` (z0–11).
+
+## Route (turn-by-turn)
+
+Valhalla API, unchanged, under `/valhalla/`:
+
+```sh
+curl -s "{{BASE_URL}}/valhalla/route" -H "Authorization: Bearer $KEY" -d '{
+  "locations": [{"lat": 51.0447, "lon": -114.0719}, {"lat": 51.1784, "lon": -115.5708}],
+  "costing": "auto",
+  "directions_options": {"units": "kilometers"}
+}'
+```
+
+- `costing`: `auto`, `bicycle`, `pedestrian`, `truck`, `motor_scooter`, `bus`, …
+- Response: `trip.legs[].maneuvers[]` (instructions, `verbal_*` strings for voice) and
+  `trip.legs[].shape` (**polyline, precision 6**).
+- Other actions: `optimized_route`, `sources_to_targets` (matrix), `isochrone`,
+  `trace_route` / `trace_attributes` (map-matching GPS traces), `locate`, `height`, `status`.
+  Docs: <https://valhalla.github.io/valhalla/api/>.
+
+OSRM-compatible (for OSRM clients and navigation SDKs that speak OSRM):
+
+```
+GET {{BASE_URL}}/osrm/route/v1/{driving|cycling|walking}/{lon,lat;lon,lat}?steps=true&overview=full&geometries=polyline6&key=KEY
+```
+
+## Elevation
+
+```
+GET  {{BASE_URL}}/elevation/v1/point?lat=51.05&lon=-114.07&key=KEY
+     → {"lat":51.05,"lon":-114.07,"elevation_m":1048}
+POST {{BASE_URL}}/elevation/v1/profile   {"points":[[lon,lat],…]} | {"polyline6":"…"}, optional "resample_m"
+     → elevations + cumulative distance, for elevation charts along a route
+GET  {{BASE_URL}}/api/v1/lookup?locations=51.05,-114.07|51.18,-115.57   (Open-Elevation compatible)
+```
+
+Data is 90 m resolution: fine for profiles, grades and hillshade, not for survey-grade work.
+
+## Attribution (required)
+
+Any map shown to users must display: **© OpenStreetMap contributors** (and **© OpenMapTiles**
+for the provided styles). Elevation: **Copernicus DEM © DLR / Airbus, provided under COPERNICUS
+by the European Union and ESA**. The provided styles include this in their `attribution`;
+keep MapLibre's attribution control on.
+
+## Being a good client
+
+- Cache tiles in the client (MapLibre does) and don't prefetch whole regions.
+- Batch elevation lookups (one `profile`/`lookup` call, not one call per point).
+- Use `sources_to_targets` for matrices instead of N×M `route` calls.
+- Health: `GET /readyz` (no key) — 200 when data is loaded and routing is up.
+
+---
+
+## Working on mapsrv itself
+
+Read `DESIGN.md` first (architecture, decisions, data layout). Use `mise tasks` to discover
+commands and `mise run check` before calling work done. Go, one module, `modernc.org/sqlite`
+(CGO off); the admin SPA lives in `web/admin` and is embedded into the binary.

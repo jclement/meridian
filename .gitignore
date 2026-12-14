@@ -1,0 +1,8 @@
+/data/
+/dist/
+/bin/
+node_modules/
+web/admin/dist/
+.env
+mise.local.toml
+*.log
