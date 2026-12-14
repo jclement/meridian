@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jclement/meridian/internal/config"
@@ -29,22 +30,25 @@ type Builder struct {
 }
 
 type run struct {
-	job           jobs.Job
-	stage         string
-	id            string
-	config        config.Config
-	log           io.Writer
-	progress      *jobs.Reporter
-	regions       []geofabrik.Region
-	coverage      geom.Geometry
-	limits        jobs.Limits
-	elevationID   string
-	pbf           string
-	mergePaths    []string
-	sourceStamp   int64
-	signature     string
-	downloadSizes []int64
-	dem           []demCell
+	job            jobs.Job
+	stage          string
+	id             string
+	config         config.Config
+	log            io.Writer
+	progress       *jobs.Reporter
+	regions        []geofabrik.Region
+	coverage       geom.Geometry
+	limits         jobs.Limits
+	elevationID    string
+	pbf            string
+	mergePaths     []string
+	sourceStamp    int64
+	signature      string
+	downloadSizes  []int64
+	dem            []demCell
+	patches        []terrainPatch
+	hgtWorkers     int
+	terrainWorkers int
 }
 
 // New binds the worker build tools to an installation.
@@ -103,6 +107,9 @@ func (b *Builder) Build(ctx context.Context, job jobs.Job, dir string, log io.Wr
 }
 
 func (b *Builder) prepare(ctx context.Context, job jobs.Job, dir string, log io.Writer, now time.Time) (*run, error) {
+	if job.Dataset == "elevation" {
+		log = &synchronizedLog{writer: log}
+	}
 	r := &run{job: job, stage: dir, id: now.UTC().Format("20060102T150405Z") + "-" + strconv.FormatInt(job.ID, 36), config: b.Config, log: log}
 	coverage, err := b.Store.Coverage(ctx)
 	if err != nil {
@@ -269,20 +276,21 @@ func (r *run) build(ctx context.Context) (string, error) {
 }
 
 func (r *run) command(ctx context.Context, name string, args ...string) error {
-	return r.runCommand(ctx, r.log, name, args...)
+	return r.runCommand(ctx, r.log, nil, name, args...)
 }
 
 func (r *run) observeCommand(ctx context.Context, parse func(string), name string, args ...string) error {
 	log := &progressLog{log: r.log, parse: parse}
 	defer log.finishLine()
-	return r.runCommand(ctx, log, name, args...)
+	return r.runCommand(ctx, log, nil, name, args...)
 }
 
-func (r *run) runCommand(ctx context.Context, output io.Writer, name string, args ...string) error {
+func (r *run) runCommand(ctx context.Context, output io.Writer, env []string, name string, args ...string) error {
 	_, _ = fmt.Fprintln(r.log, "$", name, strings.Join(args, " "))
 	cmd := builderCommand(ctx, name, args...)
 	cmd.Dir = r.stage
 	cmd.Env = append(os.Environ(), "OMP_NUM_THREADS="+strconv.Itoa(r.config.WorkerThreads))
+	cmd.Env = append(cmd.Env, env...)
 	cmd.Stdout, cmd.Stderr = output, output
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
@@ -291,6 +299,17 @@ func (r *run) runCommand(ctx context.Context, output io.Writer, name string, arg
 		return fmt.Errorf("%s: %w", name, err)
 	}
 	return nil
+}
+
+type synchronizedLog struct {
+	mu     sync.Mutex
+	writer io.Writer
+}
+
+func (log *synchronizedLog) Write(data []byte) (int, error) {
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	return log.writer.Write(data)
 }
 
 func (r *run) capture(ctx context.Context, name string, args ...string) ([]byte, error) {

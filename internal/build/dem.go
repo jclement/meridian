@@ -10,13 +10,16 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/jclement/meridian/internal/config"
 	"github.com/jclement/meridian/internal/geofabrik"
 )
 
 const (
-	maxDEMSize       = 32 << 20
-	demOutputPerCell = 16 << 20
-	demRasterScratch = 2 << 30
+	maxDEMSize              = 32 << 20
+	demOutputPerCell        = 16 << 20
+	hgtScratchPerWorker     = 64 << 20
+	terrainScratchPerWorker = 2 << 30
+	overviewScratchPerPatch = 24 << 20
 )
 
 type demCell struct {
@@ -39,7 +42,21 @@ func (r *run) demSources(ctx context.Context) error {
 	for _, item := range catalog {
 		cells = append(cells, demCell{DEMCell: item, path: filepath.Join(dir, item.Name+".tif")})
 	}
-	required, cached := demDiskBudget(cells)
+	limit, err := config.WorkerMemoryLimit()
+	if err != nil {
+		return err
+	}
+	r.hgtWorkers = rasterWorkerLimit(r.config.WorkerThreads, limit, hgtWorkerMemory)
+	r.terrainWorkers = rasterWorkerLimit(r.config.WorkerThreads, limit, terrainWorkerMemory)
+	r.progress.Start("Planning terrain patches and disk use", "", 0, 0)
+	r.patches, err = r.planTerrainPatches(ctx)
+	if err != nil {
+		return err
+	}
+	hgtScratch := int64(min(r.hgtWorkers, len(cells))) * hgtScratchPerWorker
+	terrainScratch := int64(min(r.terrainWorkers, len(r.patches)))*terrainScratchPerWorker +
+		int64(len(r.patches))*overviewScratchPerPatch
+	required, cached := demDiskBudget(cells, max(hgtScratch, terrainScratch))
 	if err := requireSpace(r.config.DataDir, required); err != nil {
 		return err
 	}
@@ -72,9 +89,9 @@ func (r *run) demSources(ctx context.Context) error {
 	return nil
 }
 
-func demDiskBudget(cells []demCell) (required int64, cached int) {
+func demDiskBudget(cells []demCell, scratch int64) (required int64, cached int) {
 	// Cached inputs already occupy disk. Output and patch scratch still need room.
-	required = int64(len(cells))*demOutputPerCell + demRasterScratch
+	required = int64(len(cells))*demOutputPerCell + scratch
 	for _, cell := range cells {
 		if demCached(cell.path) {
 			cached++

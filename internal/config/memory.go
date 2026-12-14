@@ -19,15 +19,24 @@ func (cfg Config) ValidateWorkerMemory() error {
 	if raw == "" {
 		return nil
 	}
-	limit, err := memoryBytes(raw)
+	limit, err := WorkerMemoryLimit()
 	if err != nil {
-		return fmt.Errorf("MERIDIAN_WORKER_MEMORY_LIMIT: %w", err)
+		return err
 	}
 	headroom := max(uint64(256<<20), limit/10)
 	if limit <= headroom || heap > limit-headroom {
 		return fmt.Errorf("MERIDIAN_WORKER_JAVA_XMX (%s) exceeds the worker memory available for Java within MERIDIAN_WORKER_MEMORY_LIMIT (%s)", cfg.WorkerJavaHeap, raw)
 	}
 	return nil
+}
+
+// WorkerMemoryLimit returns the configured worker budget or the Compose default.
+func WorkerMemoryLimit() (uint64, error) {
+	limit, err := memoryBytes(env("MERIDIAN_WORKER_MEMORY_LIMIT", "22g"))
+	if err != nil {
+		return 0, fmt.Errorf("MERIDIAN_WORKER_MEMORY_LIMIT: %w", err)
+	}
+	return limit, nil
 }
 
 func memoryBytes(value string) (uint64, error) {

@@ -84,6 +84,10 @@ build_dataset() {
 }
 
 compose build gateway worker
+CGO_ENABLED=0 GOOS=linux GOARCH="$(docker version --format '{{.Server.Arch}}')" \
+  go test -c -o "$MERIDIAN_HOST_DATA_DIR/.meridian-elevation.test" ./internal/build
+compose run --rm --no-deps -e MERIDIAN_GDAL_FIXTURE=1 --entrypoint /data/.meridian-elevation.test worker \
+  -test.run '^TestGDALElevationMatchesSerial$' -test.v
 compose up -d gateway valhalla
 wait_health healthz
 jq -nc --arg password "$MERIDIAN_ADMIN_PASSWORD" '{username:"admin",password:$password}' |

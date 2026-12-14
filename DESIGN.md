@@ -155,9 +155,20 @@ untouched.
 **Disk guard:** compare free space with the build's new allocations before downloading.
 Routing budgets for approximately two new graph copies and the PBF and merge scratch. The
 larger of observed graph sizes and a PBF-based estimate sets the graph budget. Elevation
-reserves download space only for missing DEM inputs and separately budgets output for all
-selected cells and scratch for one raster piece. The total routing budget includes current
+reserves download space only for uncached DEM inputs. It also budgets output for all
+selected cells and scratch for the active raster workers and staged overview contributions.
+The total routing budget includes current
 and previous graphs, which already occupy disk.
+
+**Elevation concurrency:** HGT jobs come from the Copernicus land tile catalog, with a
+private scratch directory per cell and GDAL auxiliary metadata disabled for HGT output.
+The worker converts HGT cells, renders terrain patches and merges independent overview
+tiles in bounded pools. `MERIDIAN_WORKER_THREADS` is the maximum for each pool. The memory
+budget reserves 512 MiB per HGT worker, 1.5 GiB per terrain worker, and 1 GiB for the
+worker process and other overhead. Each GDAL process gets a 128 MiB block cache. The
+terrain pool runs one tiler process per patch. SQLite stages overview contributions in
+scratch so they can be composited in the original patch order before filling transparent
+pixels with the encoding for sea level.
 
 ## 5. Public HTTP API
 

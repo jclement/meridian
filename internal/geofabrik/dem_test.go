@@ -4,10 +4,20 @@ package geofabrik
 import (
 	"compress/gzip"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/jclement/meridian/internal/geo"
 )
+
+func TestDEMCatalogOmitsUnlistedOceanCells(t *testing.T) {
+	catalog := strings.NewReader("Copernicus_DSM_COG_30_N00_00_E000_00_DEM\n")
+	coverage := geo.Rectangle([4]float64{0, 0, 3, 1}).AsGeometry()
+	cells, err := SelectDEMCells(catalog, coverage)
+	if err != nil || len(cells) != 1 || cells[0].Lon != 0 {
+		t.Fatalf("selected %v, want only the catalog cell at longitude 0: %v", cells, err)
+	}
+}
 
 func TestNorthAmericaDEMSelection(t *testing.T) {
 	body, err := os.ReadFile("testdata/north-america.geojson")

@@ -20,8 +20,8 @@ func TestDEMDiskBudgetCountsOnlyUncachedDownloads(t *testing.T) {
 	if err := os.WriteFile(cells[1].path, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	want := int64(demRasterScratch + 3*demOutputPerCell + 2*maxDEMSize)
-	if got, cached := demDiskBudget(cells); got != want || cached != 1 {
+	want := int64(terrainScratchPerWorker + 3*demOutputPerCell + 2*maxDEMSize)
+	if got, cached := demDiskBudget(cells, terrainScratchPerWorker); got != want || cached != 1 {
 		t.Fatalf("disk budget = %d bytes with %d cached tiles, want %d bytes with 1 cached tile", got, cached, want)
 	}
 }

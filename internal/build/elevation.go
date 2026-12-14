@@ -32,12 +32,8 @@ func (r *run) elevation(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	r.progress.Start("Converting elevation cells to HGT", "cells", 0, int64(len(r.dem)))
-	for i, cell := range r.dem {
-		if err := r.hgtCell(ctx, cell, vrt, output); err != nil {
-			return "", err
-		}
-		r.progress.Update(int64(i + 1))
+	if err := r.convertHGT(ctx, vrt, output); err != nil {
+		return "", err
 	}
 	if err := r.terrain(ctx, vrt, output); err != nil {
 		return "", err
@@ -58,30 +54,46 @@ func (r *run) demMosaic(ctx context.Context) (string, error) {
 		return "", err
 	}
 	vrt := filepath.Join(r.stage, "copernicus.vrt")
-	return vrt, r.command(ctx, "gdalbuildvrt", "-input_file_list", file, "-vrtnodata", "-32768", vrt)
+	return vrt, r.gdal(ctx, "gdalbuildvrt", "-input_file_list", file, "-vrtnodata", "-32768", vrt)
+}
+
+func (r *run) convertHGT(ctx context.Context, vrt, output string) error {
+	workers := min(r.hgtWorkers, len(r.dem))
+	_, _ = fmt.Fprintf(r.log, "Converting %d catalog DEM cells to HGT with %d workers, %d MiB GDAL cache per process\n", len(r.dem), workers, gdalCacheMiB)
+	report := r.rasterProgress("Converting elevation cells to HGT", "cells", len(r.dem))
+	return parallelRaster(ctx, len(r.dem), workers, func(ctx context.Context, index int) error {
+		cell := r.dem[index]
+		if err := r.hgtCell(ctx, cell, vrt, output); err != nil {
+			return fmt.Errorf("converting elevation cell %s: %w", hgtName(cell.Lat, cell.Lon), err)
+		}
+		return nil
+	}, report)
 }
 
 func (r *run) hgtCell(ctx context.Context, cell demCell, vrt, output string) error {
 	base := hgtName(cell.Lat, cell.Lon)
-	tiff := filepath.Join(r.stage, "hgt-warp.tif")
-	raw := filepath.Join(r.stage, base+".hgt")
-	defer os.Remove(tiff)
-	defer os.Remove(raw)
+	scratch, err := os.MkdirTemp(r.stage, "hgt-cell-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(scratch)
+	tiff := filepath.Join(scratch, "hgt-warp.tif")
+	raw := filepath.Join(scratch, base+".hgt")
 	pad := .5 / 3600
 	bounds := []string{decimal(float64(cell.Lon) - pad), decimal(float64(cell.Lat) - pad), decimal(float64(cell.Lon+1) + pad), decimal(float64(cell.Lat+1) + pad)}
 	args := append([]string{"-overwrite", "-t_srs", "EPSG:4326", "-ot", "Int16", "-r", "bilinear", "-dstnodata", "-32768", "-te"}, bounds...)
 	args = append(args, "-ts", "3601", "3601", vrt, tiff)
-	if err := r.command(ctx, "gdalwarp", args...); err != nil {
+	if err := r.gdal(ctx, "gdalwarp", args...); err != nil {
 		return err
 	}
-	if err := r.command(ctx, "gdal_translate", "-of", "SRTMHGT", tiff, raw); err != nil {
+	if err := r.gdal(ctx, "gdal_translate", "--config", "GDAL_PAM_ENABLED", "NO", "-of", "SRTMHGT", tiff, raw); err != nil {
 		return err
 	}
 	dir := filepath.Join(output, "hgt", base[:3])
 	if err := os.MkdirAll(dir, 0750); err != nil {
 		return err
 	}
-	return gzipHGT(raw, filepath.Join(dir, base+".hgt.gz"))
+	return gzipHGT(ctx, raw, filepath.Join(dir, base+".hgt.gz"))
 }
 
 func hgtName(lat, lon int) string {
@@ -95,7 +107,7 @@ func hgtName(lat, lon int) string {
 	return fmt.Sprintf("%s%02d%s%03d", north, lat, east, lon)
 }
 
-func gzipHGT(source, target string) error {
+func gzipHGT(ctx context.Context, source, target string) error {
 	input, err := os.Open(source)
 	if err != nil {
 		return err
@@ -110,7 +122,7 @@ func gzipHGT(source, target string) error {
 	if err != nil {
 		return err
 	}
-	count, copyErr := io.Copy(gzipWriter, input)
+	count, copyErr := io.Copy(gzipWriter, hgtReader{ctx, input})
 	closeErr := gzipWriter.Close()
 	if copyErr != nil {
 		return copyErr
@@ -122,6 +134,18 @@ func gzipHGT(source, target string) error {
 		return fmt.Errorf("unexpected HGT size: %d", count)
 	}
 	return output.Close()
+}
+
+type hgtReader struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (r hgtReader) Read(data []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(data)
 }
 
 func decimal(value float64) string { return strconv.FormatFloat(value, 'f', 10, 64) }

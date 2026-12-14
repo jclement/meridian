@@ -22,7 +22,6 @@ import (
 	"github.com/HugoSmits86/nativewebp"
 	"github.com/jclement/meridian/internal/geo"
 	"github.com/jclement/meridian/internal/geofabrik"
-	"github.com/jclement/meridian/internal/jobs"
 	"github.com/jclement/meridian/internal/tiles"
 	_ "golang.org/x/image/webp"
 )
@@ -53,7 +52,10 @@ func (r *run) packTerrain(ctx context.Context, vrt, destination string) error {
 	if err := r.renderTerrainPatches(ctx, tx, vrt); err != nil {
 		return err
 	}
-	if err := finalizeOverviews(ctx, tx, r.progress); err != nil {
+	if err := r.mergeOverviews(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DROP TABLE terrain_overviews"); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -62,13 +64,18 @@ func (r *run) packTerrain(ctx context.Context, vrt, destination string) error {
 func createTerrainTables(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, `CREATE TABLE metadata (name TEXT PRIMARY KEY,value TEXT);
 		CREATE TABLE tiles (zoom_level INTEGER,tile_column INTEGER,tile_row INTEGER,tile_data BLOB,
-		PRIMARY KEY(zoom_level,tile_column,tile_row))`)
+		PRIMARY KEY(zoom_level,tile_column,tile_row));
+	CREATE TABLE terrain_overviews (zoom_level INTEGER,tile_column INTEGER,tile_row INTEGER,patch INTEGER,tile_data BLOB,
+	PRIMARY KEY(zoom_level,tile_column,tile_row,patch)) WITHOUT ROWID`)
 	return err
 }
 
 func insertPatch(ctx context.Context, tx *sql.Tx, dir string, patch terrainPatch) error {
 	return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if entry.IsDir() || filepath.Ext(path) != ".webp" {
@@ -102,93 +109,97 @@ func insertXYZ(ctx context.Context, tx *sql.Tx, dir, path string, patch terrainP
 	}
 	row := (1 << z) - 1 - y
 	if z < terrainPatchZoom {
-		body, err = mergeOverview(ctx, tx, z, x, row, body)
-	} else {
-		body, err = opaqueTerrainTile(body)
+		// This is the serial patch order: increasing x, then increasing y.
+		order := patch.x<<terrainPatchZoom | patch.y
+		_, err := tx.ExecContext(ctx, "INSERT INTO terrain_overviews VALUES (?,?,?,?,?)", z, x, row, order, body)
+		return err
 	}
+	body, err = opaqueTerrainTile(body)
 	if err != nil {
 		return fmt.Errorf("finalizing terrain tile %d/%d/%d: %w", z, x, y, err)
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO tiles VALUES (?,?,?,?)
-		ON CONFLICT DO UPDATE SET tile_data=excluded.tile_data`, z, x, row, body)
+	_, err = tx.ExecContext(ctx, "INSERT INTO tiles VALUES (?,?,?,?)", z, x, row, body)
 	return err
 }
 
-func mergeOverview(ctx context.Context, tx *sql.Tx, z, x, row int, body []byte) ([]byte, error) {
-	var previous []byte
-	err := tx.QueryRowContext(ctx, "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?", z, x, row).Scan(&previous)
-	if err == sql.ErrNoRows {
-		return body, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	background, _, err := image.Decode(bytes.NewReader(previous))
-	if err != nil {
-		return nil, err
-	}
-	foreground, _, err := image.Decode(bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	merged := image.NewNRGBA(background.Bounds())
-	draw.Draw(merged, merged.Bounds(), background, background.Bounds().Min, draw.Src)
-	draw.Draw(merged, merged.Bounds(), foreground, foreground.Bounds().Min, draw.Over)
-	var encoded bytes.Buffer
-	if err := nativewebp.Encode(&encoded, merged, nil); err != nil {
-		return nil, err
-	}
-	return encoded.Bytes(), nil
-}
+type terrainTileKey struct{ z, x, row int }
 
-// Overview tiles can have contributions from multiple patches, so their masks stay intact
-// until the last patch has been inserted. Updating by key keeps only one tile blob in memory.
-func finalizeOverviews(ctx context.Context, tx *sql.Tx, progress *jobs.Reporter) error {
-	type tileKey struct{ z, x, row int }
-	rows, err := tx.QueryContext(ctx, "SELECT zoom_level,tile_column,tile_row FROM tiles WHERE zoom_level<?", terrainPatchZoom)
+func overviewKeys(ctx context.Context, tx *sql.Tx) ([]terrainTileKey, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT DISTINCT zoom_level,tile_column,tile_row FROM terrain_overviews")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
-	var keys []tileKey
+	var keys []terrainTileKey
 	for rows.Next() {
-		var key tileKey
+		var key terrainTileKey
 		if err := rows.Scan(&key.z, &key.x, &key.row); err != nil {
-			return err
+			return nil, err
 		}
 		keys = append(keys, key)
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if progress != nil {
-		progress.Start("Finalizing merged terrain overviews", "tiles", 0, int64(len(keys)))
-	}
-	for i, key := range keys {
-		if err := finalizeOverview(ctx, tx, key.z, key.x, key.row); err != nil {
-			return fmt.Errorf("finalizing terrain overview %d/%d/%d: %w", key.z, key.x, (1<<key.z)-1-key.row, err)
-		}
-		if progress != nil {
-			progress.Update(int64(i + 1))
-		}
-	}
-	return nil
+	return keys, rows.Err()
 }
 
-func finalizeOverview(ctx context.Context, tx *sql.Tx, z, x, row int) error {
-	var body []byte
-	if err := tx.QueryRowContext(ctx, "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?", z, x, row).Scan(&body); err != nil {
-		return err
-	}
-	opaque, err := opaqueTerrainTile(body)
+func (r *run) mergeOverviews(ctx context.Context, tx *sql.Tx) error {
+	keys, err := overviewKeys(ctx, tx)
 	if err != nil {
 		return err
 	}
-	if bytes.Equal(opaque, body) {
-		return nil
+	workers := min(r.terrainWorkers, len(keys))
+	_, _ = fmt.Fprintf(r.log, "Merging %d terrain overview tiles with %d workers\n", len(keys), workers)
+	report := r.rasterProgress("Merging terrain overviews", "tiles", len(keys))
+	return parallelRaster(ctx, len(keys), workers, func(ctx context.Context, index int) error {
+		key := keys[index]
+		body, err := mergeOverview(ctx, tx, key)
+		if err != nil {
+			return fmt.Errorf("merging terrain overview %d/%d/%d: %w", key.z, key.x, (1<<key.z)-1-key.row, err)
+		}
+		_, err = tx.ExecContext(ctx, "INSERT INTO tiles VALUES (?,?,?,?)", key.z, key.x, key.row, body)
+		return err
+	}, report)
+}
+
+func mergeOverview(ctx context.Context, tx *sql.Tx, key terrainTileKey) ([]byte, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT tile_data FROM terrain_overviews
+		WHERE zoom_level=? AND tile_column=? AND tile_row=? ORDER BY patch`, key.z, key.x, key.row)
+	if err != nil {
+		return nil, err
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE tiles SET tile_data=? WHERE zoom_level=? AND tile_column=? AND tile_row=?", opaque, z, x, row)
-	return err
+	defer rows.Close()
+	var first []byte
+	var mosaic *image.NRGBA
+	for rows.Next() {
+		var body []byte
+		if err := rows.Scan(&body); err != nil {
+			return nil, err
+		}
+		if first == nil {
+			first = body
+			continue
+		}
+		if mosaic == nil {
+			tile, _, err := image.Decode(bytes.NewReader(first))
+			if err != nil {
+				return nil, err
+			}
+			mosaic = image.NewNRGBA(tile.Bounds())
+			draw.Draw(mosaic, mosaic.Bounds(), tile, tile.Bounds().Min, draw.Src)
+		}
+		tile, _, err := image.Decode(bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		draw.Draw(mosaic, mosaic.Bounds(), tile, tile.Bounds().Min, draw.Over)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if mosaic == nil {
+		return opaqueTerrainTile(first)
+	}
+	// Keep the alpha mask during compositing. Fill it once, after the final patch.
+	return encodeOpaqueTerrain(mosaic)
 }
 
 func opaqueTerrainTile(body []byte) ([]byte, error) {
@@ -199,6 +210,10 @@ func opaqueTerrainTile(body []byte) ([]byte, error) {
 	if opaque, ok := img.(interface{ Opaque() bool }); ok && opaque.Opaque() {
 		return body, nil
 	}
+	return encodeOpaqueTerrain(img)
+}
+
+func encodeOpaqueTerrain(img image.Image) ([]byte, error) {
 	// Transparent pixels can lose their RGB channels in WebP or on canvas. Black encodes
 	// -10,000 m in Terrain-RGB, so replace masked samples with the opaque encoding for 0 m.
 	seaLevel := color.NRGBA{R: 1, G: 134, B: 160, A: 255}

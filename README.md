@@ -49,6 +49,10 @@ estimates. The [design](DESIGN.md#measured-monaco-smoke-build) records measured 
 the much smaller Monaco integration build. The default worker limit is 22 GiB and the
 Planetiler heap is 16 GiB.
 
+Elevation logs report the worker counts used for HGT conversion, terrain patches and
+overview merges. The default allows up to eight workers per phase. Smaller memory caps
+can reduce raster concurrency, and higher raster concurrency uses more temporary disk.
+
 ## Map and elevation attribution
 
 Show **© OpenStreetMap contributors** on maps, and **© OpenMapTiles** when using the bundled

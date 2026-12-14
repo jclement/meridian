@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -33,17 +34,24 @@ func TestTerrainBoundaryTilesAreOpaque(t *testing.T) {
 
 	west := color.NRGBA{R: 1, G: 136, B: 148, A: 255}
 	east := color.NRGBA{R: 1, G: 138, B: 136, A: 255}
-	first, second := t.TempDir(), t.TempDir()
+	first, second, overlap := t.TempDir(), t.TempDir(), t.TempDir()
 	writeTerrainFragment(t, first, 0, image.Rect(0, 0, 128, terrainTileSize), west)
+	writeTerrainFragment(t, first, 1, image.Rect(0, 0, 128, terrainTileSize), west)
 	writeTerrainFragment(t, first, terrainPatchZoom, image.Rect(0, 0, 128, terrainTileSize), west)
 	writeTerrainFragment(t, second, 0, image.Rect(384, 0, 512, terrainTileSize), east)
+	writeTerrainFragment(t, overlap, 0, image.Rect(96, 0, 128, terrainTileSize), east)
+	// A later patch may finish first. Its contribution must still be drawn last.
+	if err := insertPatch(ctx, tx, overlap, terrainPatch{x: 2, y: 0}); err != nil {
+		t.Fatal(err)
+	}
 	if err := insertPatch(ctx, tx, first, terrainPatch{x: 0, y: 0}); err != nil {
 		t.Fatal(err)
 	}
 	if err := insertPatch(ctx, tx, second, terrainPatch{x: 1, y: 0}); err != nil {
 		t.Fatal(err)
 	}
-	if err := finalizeOverviews(ctx, tx, nil); err != nil {
+	renderer := &run{terrainWorkers: 2, log: io.Discard}
+	if err := renderer.mergeOverviews(ctx, tx); err != nil {
 		t.Fatal(err)
 	}
 
@@ -52,7 +60,7 @@ func TestTerrainBoundaryTilesAreOpaque(t *testing.T) {
 		zoom  int
 		right color.NRGBA
 	}{
-		{0, east}, {terrainPatchZoom, seaLevel},
+		{0, east}, {1, seaLevel}, {terrainPatchZoom, seaLevel},
 	} {
 		var body []byte
 		err := tx.QueryRowContext(ctx, "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=0 AND tile_row=?", example.zoom, (1<<example.zoom)-1).Scan(&body)
@@ -67,6 +75,11 @@ func TestTerrainBoundaryTilesAreOpaque(t *testing.T) {
 		for x, want := range map[int]color.NRGBA{10: west, 256: seaLevel, 410: example.right} {
 			if got := color.NRGBAModel.Convert(tile.At(x, 10)); got != want {
 				t.Errorf("z%d x%d: got %v want %v", example.zoom, x, got, want)
+			}
+		}
+		if example.zoom == 0 {
+			if got := color.NRGBAModel.Convert(tile.At(110, 10)); got != east {
+				t.Errorf("overlap had the wrong patch on top: got %v want %v", got, east)
 			}
 		}
 	}
