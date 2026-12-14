@@ -1,44 +1,7 @@
 /* The operator console uses dense surfaces and restrained color for state. */
 @import "tailwindcss";
 
-@theme {
-  --font-sans: Inter, "Segoe UI", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-}
-
-:root {
-  --surface: #f8faf9;
-  --canvas: #edf2ef;
-  --heading: #172b29;
-  --body: #304943;
-  --muted: #5f7771;
-  --border: #cddbd5;
-  --hover: #e1ece6;
-  --selected: #d3eee2;
-  --accent: #197653;
-  --accent-strong: #126548;
-  --button-text: #fff;
-  --green: #16734f;
-  --danger: #ac4744;
-  --header: #101d1e;
-  --header-text: #eaf7f0;
-}
-:root.dark {
-  --surface: #172226;
-  --canvas: #111a1d;
-  --heading: #edf6f1;
-  --body: #c3d4cc;
-  --muted: #9aafa9;
-  --border: #304147;
-  --hover: #213137;
-  --selected: #243e37;
-  --accent: #71d8aa;
-  --accent-strong: #8de9c0;
-  --button-text: #10251d;
-  --green: #7bdfaf;
-  --danger: #f29a95;
-  --header: #0c1518;
-}
+@import "./tokens.css";
 
 * { box-sizing: border-box; }
 html { background: var(--canvas); color: var(--body); }

@@ -91,7 +91,7 @@ func serve(cmd *cobra.Command, cfg config.Config, database *sql.DB) error {
 	usageDone := make(chan struct{})
 	go func() { defer close(usageDone); usage.Run(usageCtx) }()
 	defer func() { stopUsage(); <-usageDone }()
-	return server.Run(ctx, cfg.Listen, server.New(cfg, version, admin, access, datasets, usage, jobs.Store{DB: database}))
+	return server.Run(ctx, cfg.Listen, server.New(ctx, cfg, version, admin, access, datasets, usage, jobs.Store{DB: database}, reader))
 }
 
 func worker(cmd *cobra.Command, cfg config.Config, database *sql.DB) error {

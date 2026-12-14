@@ -102,6 +102,25 @@ without an elevation have `elevation_m: null`.
 
 Data is 90 m resolution: fine for profiles, grades and hillshade, not for survey-grade work.
 
+## Status
+
+Open `{{BASE_URL}}/` or read `GET {{BASE_URL}}/api/v1/status` for the public snapshot.
+It needs no API key, shares the public IP rate limit, and is cacheable for 30 seconds.
+
+- `state` is `operational`, `loading`, or `degraded`. `version`, `base_url`,
+  `generated_at`, `uptime_seconds` and `data_bytes` describe the gateway and live data.
+- `services` contains `tiles`, `routing` and `elevation` cards keyed by `name`. Each has
+  `state` (`up`, `loading`, or `no_data`), `public`, `next_refresh`, a nullable
+  `generation` (`id`, `built_at`, `source_at`) and a nullable `build` (`phase`, `percent`, `eta`).
+- `coverage` supplies the published footprint's `service`, `regions`, `area_km2` and SVG
+  `outline`, `graticule` and contextual `coastline` in a `0 0 720 410` view box.
+- `usage` contains `requests_today`, `requests_7d`, `requests_30d`, `tiles_served`,
+  `routes_computed`, `elevation_samples` and `hourly` buckets (`hour`, `requests`).
+
+Timestamps are Unix seconds. A null date or percentage means it is unavailable. Usage
+counts gateway traffic. Today starts at midnight UTC, and the service-unit totals cover
+the last 30 days.
+
 ## Attribution (required)
 
 Any map shown to users must display: **© OpenStreetMap contributors** (and **© OpenMapTiles**

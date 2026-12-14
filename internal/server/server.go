@@ -3,6 +3,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -18,10 +19,11 @@ import (
 	"github.com/jclement/meridian/internal/stats"
 	"github.com/jclement/meridian/internal/styles"
 	"github.com/jclement/meridian/internal/tiles"
+	"github.com/peterstace/simplefeatures/geom"
 )
 
 // New constructs the HTTP handler for a configured gateway.
-func New(cfg config.Config, version string, admin *auth.Admin, access *auth.Access, datasets *tiles.Tiles, usage *stats.Aggregator, catalog jobs.Store) http.Handler {
+func New(ctx context.Context, cfg config.Config, version string, admin *auth.Admin, access *auth.Access, datasets *tiles.Tiles, usage *stats.Aggregator, catalog jobs.Store, reader *sql.DB) http.Handler {
 	mux := http.NewServeMux()
 	routingClient := routing.New(cfg.ValhallaURL)
 	registerUI(mux)
@@ -75,14 +77,22 @@ func New(cfg config.Config, version string, admin *auth.Admin, access *auth.Acce
 		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 		_, _ = w.Write([]byte(strings.ReplaceAll(meridian.AgentsGuide, "{{BASE_URL}}", cfg.PublicURL.String())))
 	})
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		if access != nil && access.TilesPublic(r) {
-			serveUI(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = w.Write([]byte("meridian — vector tiles, routing and elevation. See /AGENTS.md.\n"))
-	})
+	now := time.Now()
+	status := &publicStatus{version: version, baseURL: cfg.PublicURL.String(), dataDir: cfg.DataDir,
+		started: processStarted, policy: auth.Store{Reader: reader}, catalog: jobs.Store{DB: reader},
+		tiles: datasets, routing: routingClient, usage: usage,
+		coverage: projectCoverage("", nil, geom.Geometry{}), mapGeneration: "/"}
+	status.publish(status.initial(now), 1200)
+	if reader != nil {
+		status.refresh(ctx, now)
+		go status.run(ctx)
+	}
+	statusAccess := access
+	if statusAccess == nil {
+		statusAccess = &auth.Access{TrustCloudflare: cfg.TrustCloudflare}
+	}
+	mux.HandleFunc("GET /api/v1/status", status.handler(statusAccess))
+	mux.HandleFunc("GET /{$}", serveStatusUI)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")

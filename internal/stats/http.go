@@ -2,6 +2,7 @@
 package stats
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -37,7 +38,16 @@ func (w *recorder) Write(body []byte) (int, error) {
 // Unwrap allows HTTP's ResponseController to reach the original writer.
 func (w *recorder) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// Observe records outcome, bytes, and the spatial cell when the endpoint has one.
+type elevationCollector struct{}
+
+// RecordElevationSamples counts samples with measured elevations in a successful response.
+func RecordElevationSamples(r *http.Request, count int) {
+	if record, ok := r.Context().Value(elevationCollector{}).(func(int)); ok {
+		record(count)
+	}
+}
+
+// Observe records outcome, bytes, service units, and the spatial cell when the endpoint has one.
 func (a *Aggregator) Observe(group string, trust bool, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "OPTIONS" {
@@ -56,10 +66,23 @@ func (a *Aggregator) Observe(group string, trust bool, next http.HandlerFunc) ht
 		if group == "tiles" {
 			entry.Cell, entry.Layer = requestTile(r)
 		}
+		if group == "elevation" {
+			r = r.WithContext(context.WithValue(r.Context(), elevationCollector{}, func(count int) { entry.Units = int64(count) }))
+		}
 		next(rec, r)
 		entry.Status, entry.Bytes = rec.status, rec.bytes
 		if entry.Status == 0 {
 			entry.Status = 200
+		}
+		if entry.Status == http.StatusOK && r.Method != http.MethodHead {
+			switch {
+			case group == "tiles" && entry.Layer == "tiles" && entry.Bytes > 0:
+				entry.Units = 1
+			case group == "routing" && (r.PathValue("action") == "route" || r.PathValue("action") == "optimized_route" || r.PathValue("coords") != ""):
+				entry.Units = 1
+			}
+		} else {
+			entry.Units = 0
 		}
 		a.add(time.Now(), entry)
 	}

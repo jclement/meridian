@@ -12,6 +12,7 @@ import (
 	"github.com/jclement/meridian/internal/geo"
 	"github.com/jclement/meridian/internal/httpx"
 	"github.com/jclement/meridian/internal/routing"
+	"github.com/jclement/meridian/internal/stats"
 )
 
 const maxPoints = 20000
@@ -73,6 +74,7 @@ func (h handler) point(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 404, "no_elevation", "Elevation is unavailable at this point.")
 		return
 	}
+	stats.RecordElevationSamples(r, 1)
 	httpx.JSON(w, 200, struct {
 		geo.Point
 		Elevation float64 `json:"elevation_m"`
@@ -123,10 +125,10 @@ func (h handler) profile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeProfile(w, res)
+	writeProfile(w, r, res)
 }
 
-func writeProfile(w http.ResponseWriter, res heightResponse) {
+func writeProfile(w http.ResponseWriter, r *http.Request, res heightResponse) {
 	points := res.Shape
 	if res.Encoded != "" {
 		var err error
@@ -146,13 +148,19 @@ func writeProfile(w http.ResponseWriter, res heightResponse) {
 		Elevation *float64 `json:"elevation_m"`
 	}
 	samples := make([]sample, 0, len(points))
+	count := 0
 	for i, point := range points {
 		if res.RangeHeight[i][0] == nil || !point.Valid() {
 			badResponse(w)
 			return
 		}
-		samples = append(samples, sample{point, *res.RangeHeight[i][0], res.RangeHeight[i][1]})
+		height := res.RangeHeight[i][1]
+		if height != nil {
+			count++
+		}
+		samples = append(samples, sample{point, *res.RangeHeight[i][0], height})
 	}
+	stats.RecordElevationSamples(r, count)
 	httpx.JSON(w, 200, map[string]any{"samples": samples})
 }
 
@@ -170,15 +178,19 @@ func (h handler) lookup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	results := make([]openResult, 0, len(points))
+	count := 0
 	for i, point := range points {
 		height := res.Height[i]
 		if height == nil {
 			// Open-Elevation returns zero where no sample is available.
 			zero := 0.0
 			height = &zero
+		} else {
+			count++
 		}
 		results = append(results, openResult{point.Lat, point.Lon, height})
 	}
+	stats.RecordElevationSamples(r, count)
 	httpx.JSON(w, 200, map[string]any{"results": results})
 }
 

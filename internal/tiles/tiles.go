@@ -16,6 +16,7 @@ import (
 
 	"github.com/jclement/meridian/internal/geo"
 	"github.com/jclement/meridian/internal/httpx"
+	"github.com/peterstace/simplefeatures/geom"
 	"github.com/protomaps/go-pmtiles/pmtiles"
 )
 
@@ -59,6 +60,24 @@ func (t *Tiles) Ready() bool {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	return len(t.current) == 2
+}
+
+// Loaded describes the archives the gateway can serve and their immutable footprints.
+func (t *Tiles) Loaded() map[string]LoadedArchive {
+	t.refresh()
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	loaded := make(map[string]LoadedArchive, len(t.current))
+	for name, generation := range t.current {
+		loaded[name] = LoadedArchive{ID: strings.TrimSuffix(generation.name, ".pmtiles"), Coverage: generation.archive.coverage}
+	}
+	return loaded
+}
+
+// LoadedArchive contains the active generation identifier and its coverage polygon.
+type LoadedArchive struct {
+	ID       string
+	Coverage geom.Geometry
 }
 
 func (t *Tiles) refresh() {

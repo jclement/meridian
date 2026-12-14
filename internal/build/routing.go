@@ -51,7 +51,7 @@ func (r *run) routing(ctx context.Context) (string, error) {
 	if err := os.RemoveAll(filepath.Join(output, "tiles")); err != nil {
 		return "", err
 	}
-	return output, nil
+	return output, r.writeCoverage(filepath.Join(output, "valhalla_tiles.tar"))
 }
 
 func object(parent map[string]any, key string) map[string]any {

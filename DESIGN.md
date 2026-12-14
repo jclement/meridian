@@ -175,6 +175,44 @@ pixels with the encoding for sea level.
 All paths are under the public base URL (`MERIDIAN_PUBLIC_URL`, e.g. `https://maps.example.com`).
 Every endpoint group has an access policy (§6). CORS is enabled for allowed origins.
 
+### Public status
+
+`GET /` serves the embedded public React entry. It polls the same-keyless JSON endpoint
+`GET /api/v1/status` every 30 seconds. The gateway serializes an allowlisted snapshot into
+memory at startup and at most every 30 seconds afterward. The request handler reads that
+snapshot and uses the shared public IP token bucket with its cached rate. Responses carry
+`Cache-Control: public, max-age=30`. A refresh failure retains the previous snapshot and
+its original `generated_at`. Health and readiness probes have their own handlers.
+
+| Object | Fields |
+|---|---|
+| Root | `version`, `base_url`, `state`, `generated_at`, `uptime_seconds`, `data_bytes`, `services`, `coverage`, `usage` |
+| Service | `name`, `state`, `public`, nullable `next_refresh`, nullable `generation`, nullable `build` |
+| Generation | `id`, nullable `built_at`, nullable `source_at` |
+| Build | `phase`, nullable `percent`, nullable `eta` |
+| Coverage | `service`, `regions`, `area_km2`, `outline`, `graticule`, `coastline` |
+| Usage | `requests_today`, `requests_7d`, `requests_30d`, `tiles_served`, `routes_computed`, `elevation_samples`, `hourly` (`hour` and `requests`) |
+
+Dates and chart buckets are Unix seconds. Services are `tiles`, `routing` and `elevation`
+with `up`, `loading`, or `no_data` state. The overall state is `operational` when all three
+are up, `degraded` when a published service is unavailable, and `loading` otherwise. Valhalla
+health informs routing and the elevation lookup API. Tile health comes from the loaded
+archives. `source_at` is the extract timestamp for OSM and the DEM catalog's newest input
+timestamp for elevation. Build forecasts use the job's current phase and a public phase label.
+
+The map projects the published basemap footprint and embedded Natural Earth coastline into
+Albers equal-area coordinates in a `0 0 720 410` SVG view box. It falls back to the terrain and then routing footprint. New builds
+store source region names with their generation. Older generations can recover names from the
+locally cached catalog when the configured polygons match the published footprint. Current
+selections can diverge from published coverage while a refresh is pending.
+
+Usage reads aggregate hourly rollups after they flush. Today starts at UTC midnight. The
+7- and 30-day windows include the current hour. The sparkline has 168 buckets and includes
+empty hours. Service units are successful tile bodies, route responses and measured elevation
+samples in the last 30 days. Counts start with the status migration and cover gateway traffic,
+with edge-served responses outside the gateway's view. The public snapshot contains no traffic
+dimensions, credentials, job logs, build errors, or local filesystem paths.
+
 ### Tiles (group `tiles`)
 - `GET /tiles/{tileset}.json` — TileJSON 3.0.0. `tiles` URLs carry the caller's `key` query
   param through, so a client only needs the TileJSON URL (or style URL) with a key.

@@ -1,0 +1,2 @@
+ALTER TABLE usage_hourly ADD COLUMN units INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE generations ADD COLUMN region_names TEXT NOT NULL DEFAULT '[]';

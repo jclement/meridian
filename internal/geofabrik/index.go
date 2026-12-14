@@ -60,7 +60,7 @@ func New(dir string) *Client {
 func (c *Client) Index(ctx context.Context) (Index, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	path := filepath.Join(c.Dir, "sources", "geofabrik-index.json")
+	path := c.indexFile()
 	cached, err := os.ReadFile(path)
 	if status, err := os.Stat(path); err == nil && time.Since(status.ModTime()) < 24*time.Hour {
 		if index, err := decodeIndex(cached); err == nil {
@@ -84,6 +84,17 @@ func (c *Client) Index(ctx context.Context) (Index, error) {
 		return Index{}, err
 	}
 	return index, nil
+}
+
+func (c *Client) indexFile() string { return filepath.Join(c.Dir, "sources", "geofabrik-index.json") }
+
+// CachedIndex reads the saved extract catalog without making an upstream request.
+func (c *Client) CachedIndex() (Index, error) {
+	cached, err := os.ReadFile(c.indexFile())
+	if err != nil {
+		return Index{}, err
+	}
+	return decodeIndex(cached)
 }
 
 func (c *Client) fetchIndex(ctx context.Context) ([]byte, error) {

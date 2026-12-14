@@ -10,3 +10,10 @@
 - Maps generated from OpenStreetMap require © OpenStreetMap contributors attribution. The
   OpenMapTiles schema requires © OpenMapTiles attribution. Terrain uses Copernicus DEM © DLR /
   Airbus, provided under COPERNICUS by the European Union and ESA.
+
+## Status map coastline
+
+The public status map uses the Natural Earth 1:110m coastline for geographic context.
+The embedded data contains rounded coordinates from the v5.1.2 repository's coastline
+layer. Natural Earth publishes the data in the public domain.
+[Coastline source](https://github.com/nvkelso/natural-earth-vector/blob/v5.1.2/geojson/ne_110m_coastline.geojson) · [Terms of use](https://www.naturalearthdata.com/about/terms-of-use/)

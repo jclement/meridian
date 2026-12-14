@@ -52,12 +52,13 @@ type Dataset struct {
 }
 
 type Generation struct {
-	ID          string `json:"id"`
-	Built       int64  `json:"built"`
-	Source      int64  `json:"source_timestamp"`
-	Duration    int64  `json:"duration_seconds"`
-	Bytes       int64  `json:"bytes"`
-	Fingerprint string `json:"-"`
+	ID          string   `json:"id"`
+	Built       int64    `json:"built"`
+	Source      int64    `json:"source_timestamp"`
+	Duration    int64    `json:"duration_seconds"`
+	Bytes       int64    `json:"bytes"`
+	Fingerprint string   `json:"-"`
+	Regions     []string `json:"-"`
 }
 
 const jobColumns = `id,dataset,action,state,scheduled,step,message,queued,started,finished,cancel_requested,
@@ -116,14 +117,29 @@ func (s Store) Dataset(ctx context.Context, name string) (Dataset, error) {
 	return item, err
 }
 
-func generation(ctx context.Context, tx *sql.Tx, name string, id sql.NullString) (*Generation, error) {
+// Generation reads the metadata for an immutable artifact by its identifier.
+func (s Store) Generation(ctx context.Context, name, id string) (*Generation, error) {
+	item, err := generation(ctx, s.DB, name, sql.NullString{String: id, Valid: true})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return item, err
+}
+
+func generation(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, name string, id sql.NullString) (*Generation, error) {
 	if !id.Valid {
 		return nil, nil
 	}
 	var result Generation
-	err := tx.QueryRowContext(ctx, `SELECT id,built,source_timestamp,duration_seconds,bytes,fingerprint
-		FROM generations WHERE dataset=? AND id=?`, name, id.String).Scan(&result.ID, &result.Built, &result.Source, &result.Duration, &result.Bytes, &result.Fingerprint)
-	return &result, err
+	var regions string
+	err := q.QueryRowContext(ctx, `SELECT id,built,source_timestamp,duration_seconds,bytes,fingerprint,region_names
+		FROM generations WHERE dataset=? AND id=?`, name, id.String).Scan(&result.ID, &result.Built, &result.Source, &result.Duration, &result.Bytes, &result.Fingerprint, &regions)
+	if err != nil {
+		return nil, err
+	}
+	return &result, json.Unmarshal([]byte(regions), &result.Regions)
 }
 
 // Queue adds an operator build or rollback unless the dataset already has a job.
@@ -153,6 +169,19 @@ func (s Store) Claim(ctx context.Context) (Job, error) {
 	return scanJob(s.DB.QueryRowContext(ctx, `UPDATE jobs SET state='running',started=? WHERE id=(
 		SELECT id FROM jobs WHERE state='queued' AND NOT EXISTS(SELECT 1 FROM jobs WHERE state='running') ORDER BY id LIMIT 1
 	) RETURNING `+jobColumns, time.Now().Unix()))
+}
+
+// Running finds the active job and adds its current-step forecast.
+func (s Store) Running(ctx context.Context, now time.Time) (*Job, error) {
+	job, err := scanJob(s.DB.QueryRowContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE state='running'"))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	job.describeProgress(now.Unix())
+	return &job, nil
 }
 
 // Get reads one job for progress and log streaming.
@@ -265,6 +294,15 @@ func enqueueScheduled(ctx context.Context, tx *sql.Tx, name string, now time.Tim
 	return err
 }
 
+// UpcomingRefresh prefers the worker's persisted schedule and falls back to its cron expression.
+func (d Dataset) UpcomingRefresh(now time.Time) int64 {
+	if d.NextRun > now.Unix() {
+		return d.NextRun
+	}
+	next, _ := nextRun(d.Schedule, now)
+	return next
+}
+
 func nextRun(expression string, now time.Time) (int64, error) {
 	if expression == "" {
 		return 0, nil
@@ -304,7 +342,13 @@ func (s Store) SetCoverage(ctx context.Context, ids []string) error {
 
 // RegisterGeneration records the validated immutable artifact before updating a filesystem pointer.
 func (s Store) RegisterGeneration(ctx context.Context, dataset string, g Generation) error {
-	_, err := s.DB.ExecContext(ctx, "INSERT INTO generations VALUES (?,?,?,?,?,?,?)", dataset, g.ID, g.Built, g.Source, g.Duration, g.Bytes, g.Fingerprint)
+	regions, err := json.Marshal(g.Regions)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO generations
+		(dataset,id,built,source_timestamp,duration_seconds,bytes,fingerprint,region_names)
+		VALUES (?,?,?,?,?,?,?,?)`, dataset, g.ID, g.Built, g.Source, g.Duration, g.Bytes, g.Fingerprint, string(regions))
 	return err
 }
 

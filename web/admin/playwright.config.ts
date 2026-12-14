@@ -13,7 +13,7 @@ export default defineConfig({
   workers: 1,
   use: { ...devices['Desktop Chrome'], baseURL, launchOptions: { args: ['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'] } },
   webServer: {
-    command: '../../bin/meridian serve',
+    command: 'node e2e/serve-fixture.mjs',
     url: baseURL + '/healthz',
     reuseExistingServer: false,
     env: {

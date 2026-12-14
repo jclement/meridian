@@ -33,7 +33,7 @@ type heatBucket struct {
 	Cell  cell
 }
 
-type counter struct{ Requests, Bytes int64 }
+type counter struct{ Requests, Bytes, Units int64 }
 
 type rollup struct {
 	Usage map[usageBucket]counter
@@ -52,7 +52,7 @@ type event struct {
 	KeyID          int64
 	Group, Country string
 	Status         int
-	Bytes          int64
+	Bytes, Units   int64
 	Layer          string
 	Cell           cell
 }
@@ -72,6 +72,7 @@ func (a *Aggregator) add(at time.Time, e event) {
 	value := a.batch.Usage[key]
 	value.Requests++
 	value.Bytes += e.Bytes
+	value.Units += e.Units
 	a.batch.Usage[key] = value
 	if e.Layer != "" {
 		a.batch.Heat[heatBucket{hour, e.Layer, e.Cell}]++
@@ -145,7 +146,7 @@ func (a *Aggregator) restore(snapshot rollup) {
 	defer a.mu.Unlock()
 	for key, value := range snapshot.Usage {
 		existing := a.batch.Usage[key]
-		a.batch.Usage[key] = counter{existing.Requests + value.Requests, existing.Bytes + value.Bytes}
+		a.batch.Usage[key] = counter{existing.Requests + value.Requests, existing.Bytes + value.Bytes, existing.Units + value.Units}
 	}
 	for key, value := range snapshot.Heat {
 		a.batch.Heat[key] += value
@@ -172,9 +173,9 @@ func (a *Aggregator) persist(ctx context.Context, batch rollup) error {
 }
 
 func persistUsage(ctx context.Context, tx *sql.Tx, key usageBucket, count counter) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO usage_hourly VALUES (?,nullif(?,0),?,?,?,?,?)
-		ON CONFLICT DO UPDATE SET requests=requests+excluded.requests,bytes=bytes+excluded.bytes`,
-		key.Hour, key.KeyID, key.Group, key.Status, key.Country, count.Requests, count.Bytes)
+	_, err := tx.ExecContext(ctx, `INSERT INTO usage_hourly (hour,key_id,grp,status_class,country,requests,bytes,units) VALUES (?,nullif(?,0),?,?,?,?,?,?)
+		ON CONFLICT DO UPDATE SET requests=requests+excluded.requests,bytes=bytes+excluded.bytes,units=units+excluded.units`,
+		key.Hour, key.KeyID, key.Group, key.Status, key.Country, count.Requests, count.Bytes, count.Units)
 	if err != nil {
 		return err
 	}

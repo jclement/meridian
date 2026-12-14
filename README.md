@@ -3,6 +3,13 @@
 Self-hosted OpenMapTiles vector tiles, Valhalla routing and Copernicus elevation, with API
 keys and an operator console for usage, coverage and dataset refreshes.
 
+## Public status
+
+Open the instance root for live service health, published coverage, refresh progress and
+aggregate gateway traffic. The page also includes copyable client examples. The keyless
+`/api/v1/status` endpoint serves the same data from a snapshot refreshed every 30 seconds.
+Operators sign in at `/admin/` for detailed usage and job logs. [Status API](AGENTS.md#status)
+
 ## Docker Compose quick start
 
 Use the stack files in [deploy](deploy). Copy `.env.sample` to `.env` and restrict access to

@@ -23,10 +23,10 @@ func TestMetadata(t *testing.T) {
 		{"/healthz", "test-version", 200},
 		{"/readyz", "unavailable", 503},
 		{"/AGENTS.md", "https://maps.example.net/tiles", 200},
-		{"/", "/AGENTS.md", 200},
+		{"/api/v1/status", "https://maps.example.net", 200},
 	} {
 		recorder := httptest.NewRecorder()
-		New(cfg, "test-version", nil, nil, nil, nil, jobs.Store{}).ServeHTTP(recorder, httptest.NewRequest("GET", example.path, nil))
+		New(t.Context(), cfg, "test-version", nil, nil, nil, nil, jobs.Store{}, nil).ServeHTTP(recorder, httptest.NewRequest("GET", example.path, nil))
 		if recorder.Code != example.status || !strings.Contains(recorder.Body.String(), example.contains) {
 			t.Errorf("%s returned %d %s", example.path, recorder.Code, recorder.Body.String())
 		}

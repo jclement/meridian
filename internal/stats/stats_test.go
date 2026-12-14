@@ -39,3 +39,30 @@ func TestUsageRollups(t *testing.T) {
 		t.Fatalf("unexpected rollup: %+v", view)
 	}
 }
+
+func TestPublicUsageWindows(t *testing.T) {
+	database, err := db.Open(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	usage := New(database, database)
+	now := time.Date(2026, 12, 14, 10, 15, 0, 0, time.UTC)
+	usage.add(now, event{Group: "tiles", Country: "CA", Status: 200, Units: 1})
+	usage.add(now, event{Group: "tiles", Country: "US", Status: 200, Units: 1})
+	usage.add(now.Add(-12*time.Hour), event{Group: "elevation", Status: 200, Units: 15})
+	usage.add(now.Add(-8*24*time.Hour), event{Group: "routing", Status: 200, Units: 1})
+	usage.add(now.Add(-31*24*time.Hour), event{Group: "routing", Status: 200, Units: 10})
+	if err := usage.flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	public, err := usage.PublicUsage(t.Context(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if public.Today != 2 || public.Last7Days != 3 || public.Last30Days != 4 || public.TilesServed != 2 ||
+		public.RoutesComputed != 1 || public.ElevationSamples != 15 || len(public.Hourly) != 168 ||
+		public.Hourly[167].Requests != 2 || public.Hourly[155].Requests != 1 || public.Hourly[166].Requests != 0 {
+		t.Fatalf("incorrect totals: %+v", public)
+	}
+}

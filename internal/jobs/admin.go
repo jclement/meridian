@@ -54,16 +54,15 @@ func (a admin) datasets(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, nil, err)
 		return
 	}
-	job, err := scanJob(a.store.DB.QueryRowContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE state='running'"))
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	job, err := a.store.Running(ctx, time.Now())
+	if err != nil {
 		reply(w, 200, nil, err)
 		return
 	}
-	if err == nil {
-		job.describeProgress(time.Now().Unix())
+	if job != nil {
 		for i := range result {
 			if result[i].Name == job.Dataset {
-				result[i].Running = &job
+				result[i].Running = job
 				break
 			}
 		}

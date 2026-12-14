@@ -1,0 +1,28 @@
+/* Shared color and type tokens for the embedded interfaces. */
+@theme {
+  --font-sans: Inter, "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+}
+
+:root {
+  color-scheme: light;
+  --surface: light-dark(#f8faf9, #172226);
+  --canvas: light-dark(#edf2ef, #111a1d);
+  --heading: light-dark(#172b29, #edf6f1);
+  --body: light-dark(#304943, #c3d4cc);
+  --muted: light-dark(#5f7771, #9aafa9);
+  --border: light-dark(#cddbd5, #304147);
+  --hover: light-dark(#e1ece6, #213137);
+  --selected: light-dark(#d3eee2, #243e37);
+  --accent: light-dark(#197653, #71d8aa);
+  --accent-strong: light-dark(#126548, #8de9c0);
+  --button-text: light-dark(#fff, #10251d);
+  --green: light-dark(#16734f, #7bdfaf);
+  --danger: light-dark(#ac4744, #f29a95);
+  --header: light-dark(#101d1e, #0c1518);
+  --header-text: light-dark(#eaf7f0, #eaf7f0);
+}
+:root.dark, :root.status-page { color-scheme: dark; }
+@media (prefers-color-scheme: light) {
+  :root.status-page { color-scheme: light; }
+}

@@ -130,9 +130,3 @@ func (a *Access) invalidate() {
 	a.cache.revision++
 	clear(a.cache.keys)
 }
-
-// TilesPublic reads the same cached policy used by the public tile routes.
-func (a *Access) TilesPublic(r *http.Request) bool {
-	policy, err := a.policy(r)
-	return err == nil && policy.Groups["tiles"] == "public"
-}

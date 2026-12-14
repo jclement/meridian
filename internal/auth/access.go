@@ -151,6 +151,19 @@ func originAllowed(origin string, allowed []string) bool {
 	return false
 }
 
+// AllowPublic uses the same IP bucket as the other public groups without loading auth data.
+func (a *Access) AllowPublic(w http.ResponseWriter, r *http.Request, rate int) bool {
+	return a.allow(w, "ip:"+ClientIP(r, a.TrustCloudflare), rate, time.Now())
+}
+
+func (a *Access) allow(w http.ResponseWriter, id string, rate int, now time.Time) bool {
+	if retry := a.limits.take(id, rate, now); retry != 0 {
+		rateLimited(w, retry, "The request rate exceeded this client's limit.")
+		return false
+	}
+	return true
+}
+
 // Guard wraps a public endpoint group with auth and CORS policy.
 func (a *Access) Guard(group string, next http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -206,8 +219,7 @@ func (a *Access) authorize(w http.ResponseWriter, r *http.Request, group string,
 		httpx.Error(w, 401, "unauthorized", "Provide an API key.")
 		return
 	}
-	if retry := a.limits.take(id, rate, now); retry != 0 {
-		rateLimited(w, retry, "The request rate exceeded this client's limit.")
+	if !a.allow(w, id, rate, now) {
 		return
 	}
 	if key.ID != 0 {

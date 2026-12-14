@@ -100,6 +100,9 @@ func (b *Builder) Build(ctx context.Context, job jobs.Job, dir string, log io.Wr
 		return "", err
 	}
 	g := jobs.Generation{ID: run.id, Built: time.Now().Unix(), Source: run.sourceStamp, Duration: int64(time.Since(start).Seconds()), Bytes: size, Fingerprint: run.signature}
+	for _, region := range run.regions {
+		g.Regions = append(g.Regions, region.Properties.Name)
+	}
 	if err := b.Publish(ctx, job.Dataset, artifact, g); err != nil {
 		return "", err
 	}

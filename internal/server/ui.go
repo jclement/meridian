@@ -40,7 +40,15 @@ func serveUI(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 404, "not_found", "Unknown operator API endpoint.")
 		return
 	}
-	body, err := static.ReadFile("static/admin/index.html")
+	serveShell(w, "static/admin/index.html")
+}
+
+func serveStatusUI(w http.ResponseWriter, _ *http.Request) {
+	serveShell(w, "static/admin/status.html")
+}
+
+func serveShell(w http.ResponseWriter, filename string) {
+	body, err := static.ReadFile(filename)
 	if err != nil {
 		httpx.Unavailable(w, "The web interface bundle has not been built.")
 		return
