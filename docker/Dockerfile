@@ -21,7 +21,7 @@ ARG MERIDIAN_BUILD_DATE=unknown
 RUN --mount=type=cache,id=meridian-go-build,target=/root/.cache/go-build,sharing=locked \
     GOOS=$TARGETOS GOARCH=$TARGETARCH scripts/build /out/meridian
 
-FROM alpine:3.24 AS runtime
+FROM alpine:3.25 AS runtime
 RUN apk add --no-cache ca-certificates tzdata
 LABEL org.opencontainers.image.source="https://github.com/jclement/meridian" \
       org.opencontainers.image.title="Meridian" \
