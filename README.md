@@ -31,8 +31,10 @@ with your port override.
 Choose coverage in the **Coverage** page before building. The initial selection is North
 America and is intended for a suitably sized server. Build **Elevation**, **Basemap**, then
 **Routing** for the first refresh so Valhalla can embed route grades using the elevation data.
-The Datasets page reports progress and streams logs. `/healthz` reports process health and
-`/readyz` turns green once both archives and Valhalla are available.
+Datasets and the Overview status cards show the current job step, elapsed time, and progress.
+The ETA estimates when the current phase will finish and appears once there is enough
+measured progress. Open the job log on Datasets for live tool output. `/healthz` reports
+process health and `/readyz` turns green once both archives and Valhalla are available.
 
 If you enable caching at Cloudflare, include the full query string in the tile cache key,
 bypass shared caching for requests using authorization headers, and respect the origin's

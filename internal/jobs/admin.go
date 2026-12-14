@@ -48,8 +48,27 @@ func Register(mux *http.ServeMux, wrap func(http.HandlerFunc) http.HandlerFunc, 
 }
 
 func (a admin) datasets(w http.ResponseWriter, r *http.Request) {
-	result, err := a.store.ListDatasets(r.Context())
-	reply(w, 200, result, err)
+	ctx := r.Context()
+	result, err := a.store.ListDatasets(ctx)
+	if err != nil {
+		reply(w, 200, nil, err)
+		return
+	}
+	job, err := scanJob(a.store.DB.QueryRowContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE state='running'"))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		reply(w, 200, nil, err)
+		return
+	}
+	if err == nil {
+		job.describeProgress(time.Now().Unix())
+		for i := range result {
+			if result[i].Name == job.Dataset {
+				result[i].Running = &job
+				break
+			}
+		}
+	}
+	reply(w, 200, result, nil)
 }
 
 func (a admin) schedule(w http.ResponseWriter, r *http.Request) {
@@ -76,6 +95,10 @@ func (a admin) queue(action string) http.HandlerFunc {
 
 func (a admin) history(w http.ResponseWriter, r *http.Request) {
 	jobs, err := a.store.History(r.Context())
+	now := time.Now().Unix()
+	for i := range jobs {
+		jobs[i].describeProgress(now)
+	}
 	reply(w, 200, jobs, err)
 }
 

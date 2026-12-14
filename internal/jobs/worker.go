@@ -17,7 +17,7 @@ import (
 )
 
 type Builder interface {
-	Build(context.Context, Job, string, io.Writer, func(string) error) (string, error)
+	Build(context.Context, Job, string, io.Writer, *Reporter) (string, error)
 	Recover(context.Context) error
 }
 
@@ -112,17 +112,10 @@ func (w Worker) build(ctx context.Context, job Job, dir string) (string, error) 
 		return "", err
 	}
 	defer log.Close()
-	step := func(stage string) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := w.Store.Step(ctx, job.ID, stage); err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(log, "[%s] %s\n", time.Now().Format(time.RFC3339), stage)
-		return nil
-	}
-	result, err := w.Builder.Build(ctx, job, dir, log, step)
+	progress := &Reporter{ctx: ctx, store: w.Store, id: job.ID, log: log, now: time.Now}
+	stopProgress := progress.run()
+	defer stopProgress()
+	result, err := w.Builder.Build(ctx, job, dir, log, progress)
 	if err != nil {
 		_, _ = fmt.Fprintln(log, err)
 	} else {

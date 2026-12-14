@@ -23,11 +23,11 @@ export function admin<T>(path: string, method = 'GET', payload?: unknown) {
   return request<T>(`/admin/api${path}`, method, payload)
 }
 
-export function useAdmin<T>(path: string, interval?: number) {
+export function useAdmin<T>(path: string, interval?: number | ((data: T | undefined) => number)) {
   return useQuery({
     queryKey: [path],
     queryFn: () => admin<T>(path),
-    refetchInterval: interval,
+    refetchInterval: typeof interval === 'function' ? query => interval(query.state.data) : interval,
     retry: false,
   })
 }
@@ -36,10 +36,12 @@ export const groups = ['tiles', 'routing', 'elevation', 'geocode'] as const
 export type Group = typeof groups[number]
 export type Health = { status: string; version: string }
 export type Generation = { id: string; built: number; source_timestamp: number; duration_seconds: number; bytes: number }
-export type Dataset = { name: string; schedule: string; next_run: number; current?: Generation; previous?: Generation }
+export type Dataset = { name: string; schedule: string; next_run: number; current?: Generation; previous?: Generation; running_job?: Job }
 export type Job = {
   id: number; dataset: string; action: string; state: string; scheduled: boolean
   step: string; message: string; queued: number; started?: number; finished?: number; cancel_requested: boolean
+  progress_done: number; progress_total: number | null; progress_unit: string; progress_label: string
+  step_started: number | null; progress_updated: number | null; step_number: number; step_count: number; eta: number | null
 }
 export type Selection = { ids: string[] }
 export type RegionProperties = { id: string; name: string; parent?: string }

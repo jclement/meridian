@@ -125,11 +125,26 @@ header `osmosis_replication_timestamp`, or the Geofabrik index date), build dura
 disk, and age. Geofabrik downloads are conditional (ETag / `If-Modified-Since`); if the
 source hasn't changed and the dataset is current, a scheduled build is skipped and logged.
 
-**Jobs** table: queued → running → succeeded / failed / cancelled, with step-level progress
+**Jobs** table: queued → running → succeeded / failed / cancelled, with numbered steps
 (`download`, `merge`, `build`, `validate`, `publish`), a log file under
 `data/builds/<job>/job.log` streamed to the admin UI (SSE), and cancel support. One job runs
 at a time (builds are RAM-hungry). A job that is `running` when the worker starts is marked
-failed (crash recovery).
+failed on startup. Elevation skips the OSM merge step. A rollback has only the publish step.
+
+The worker stores each step's start time and the latest count, optional total, unit, label and
+sample time in the jobs row. It batches snapshots to one SQLite write per two seconds and
+flushes the latest sample before resetting progress at a step transition or finishing the job.
+OSM downloads report bytes per extract using the GET response's content length when available.
+Elevation counts cached DEM cells at the start, then tracks downloads, HGT conversion, terrain
+patches and merged overviews. The subprocess log remains intact. Planetiler percentages come
+from its work counters. Valhalla labels six stages and shows tile-building counts or percentages
+when its log provides them. OSM merge, validation and publication have no numeric total.
+
+The admin API estimates the finish of the current measured phase from an exponentially
+weighted moving average of consecutive samples. The rate resets when the phase changes.
+A forecast needs a known total, a positive rate, at least 30 seconds in the phase and at least
+2% completed. Datasets and Overview refresh through their existing polling queries, and log
+streaming continues over SSE.
 
 **Validation before publish** (must): basemap — the PMTiles header bounds intersect the
 coverage and a known tile decodes; routing — start a temporary `valhalla_service` on a spare

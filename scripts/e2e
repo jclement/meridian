@@ -65,7 +65,15 @@ build_dataset() {
     response=$(operator "$MERIDIAN_PUBLIC_URL/admin/api/jobs" | jq -ec --argjson id "$job" '.[] | select(.id==$id)')
     state=$(printf '%s' "$response" | jq -r '.state')
     case "$state" in
-      succeeded) printf '%s\n' "$response" | jq -r '.message'; return 0 ;;
+      succeeded)
+        printf '%s\n' "$response" | jq -e '
+          .step == "publish" and .step_number == .step_count
+          and .progress_label == "Publishing the new generation"
+          and .step_started > 0 and .progress_updated >= .step_started
+          and .progress_total == null and .eta == null
+        ' >/dev/null
+        printf '%s\n' "$response" | jq -r '.message'
+        return 0 ;;
       failed|cancelled) printf '%s\n' "$response" | jq -r '.message'; return 1 ;;
     esac
     attempts=$((attempts+1))

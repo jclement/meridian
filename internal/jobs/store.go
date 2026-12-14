@@ -29,6 +29,17 @@ type Job struct {
 	Started         *int64 `json:"started"`
 	Finished        *int64 `json:"finished"`
 	CancelRequested bool   `json:"cancel_requested"`
+	ProgressDone    int64  `json:"progress_done"`
+	ProgressTotal   *int64 `json:"progress_total"`
+	ProgressUnit    string `json:"progress_unit"`
+	ProgressLabel   string `json:"progress_label"`
+	StepStarted     *int64 `json:"step_started"`
+	ProgressUpdated *int64 `json:"progress_updated"`
+	StepNumber      int    `json:"step_number"`
+	StepCount       int    `json:"step_count"`
+	ETA             *int64 `json:"eta"`
+	progressStarted *int64
+	progressRate    float64
 }
 
 type Dataset struct {
@@ -37,6 +48,7 @@ type Dataset struct {
 	NextRun  int64       `json:"next_run"`
 	Current  *Generation `json:"current"`
 	Previous *Generation `json:"previous"`
+	Running  *Job        `json:"running_job,omitempty"`
 }
 
 type Generation struct {
@@ -48,11 +60,14 @@ type Generation struct {
 	Fingerprint string `json:"-"`
 }
 
-const jobColumns = "id,dataset,action,state,scheduled,step,message,queued,started,finished,cancel_requested"
+const jobColumns = `id,dataset,action,state,scheduled,step,message,queued,started,finished,cancel_requested,
+	progress_done,progress_total,progress_unit,progress_label,step_started,progress_updated,progress_started,progress_rate`
 
 func scanJob(scanner interface{ Scan(...any) error }) (Job, error) {
 	var job Job
-	err := scanner.Scan(&job.ID, &job.Dataset, &job.Action, &job.State, &job.Scheduled, &job.Step, &job.Message, &job.Queued, &job.Started, &job.Finished, &job.CancelRequested)
+	err := scanner.Scan(&job.ID, &job.Dataset, &job.Action, &job.State, &job.Scheduled, &job.Step, &job.Message,
+		&job.Queued, &job.Started, &job.Finished, &job.CancelRequested, &job.ProgressDone, &job.ProgressTotal,
+		&job.ProgressUnit, &job.ProgressLabel, &job.StepStarted, &job.ProgressUpdated, &job.progressStarted, &job.progressRate)
 	return job, err
 }
 
@@ -171,9 +186,12 @@ func (s Store) Cancel(ctx context.Context, id int64) (Job, error) {
 		WHERE id=? AND state IN ('queued','running') AND step!='publish' RETURNING `+jobColumns, time.Now().Unix(), id))
 }
 
-// Step records a stage unless the operator has already requested a cancellation.
-func (s Store) Step(ctx context.Context, id int64, step string) error {
-	result, err := s.DB.ExecContext(ctx, "UPDATE jobs SET step=? WHERE id=? AND state='running' AND cancel_requested=0", step, id)
+// startStep resets the progress snapshot unless the operator has requested a cancellation.
+func (s Store) startStep(ctx context.Context, id int64, step, label string, now int64) error {
+	result, err := s.DB.ExecContext(ctx, `UPDATE jobs SET step=?, step_started=?,
+		progress_done=0, progress_total=NULL, progress_unit='', progress_label=?,
+		progress_updated=?, progress_started=?, progress_rate=0
+		WHERE id=? AND state='running' AND cancel_requested=0`, step, now, label, now, now, id)
 	if err != nil {
 		return err
 	}

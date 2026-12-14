@@ -136,6 +136,15 @@ dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 .dark .status-running, .dark .status-queued { color: #e6b778; }
 .dataset-detail { padding: 10px 12px; display: grid; gap: 9px; }
 .dataset-detail .facts { padding-block: 6px; }
+.job-progress { display: grid; gap: 4px; padding-block: 6px; font-size: 11px; }
+.job-progress-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; color: var(--muted); }
+.job-progress-line strong { color: var(--heading); }
+.job-progress-label { overflow-wrap: anywhere; }
+.job-progress-bar { height: 6px; overflow: hidden; border-radius: 3px; background: var(--selected); }
+.job-progress-bar i { display: block; height: 100%; background: var(--accent); }
+.job-progress-bar.indeterminate {
+  background: repeating-linear-gradient(135deg, var(--selected) 0 5px, var(--border) 5px 10px);
+}
 .system-facts { padding: 7px 12px 12px; grid-template-columns: minmax(90px, 1fr) minmax(0, 2fr); gap: 6px; }
 
 .map-frame { position: relative; min-height: 290px; height: 100%; background: #142327; color: #bfdbd6; overflow: hidden; }

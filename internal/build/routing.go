@@ -18,7 +18,7 @@ import (
 	"github.com/peterstace/simplefeatures/geom"
 )
 
-func (r *run) routing(ctx context.Context, step func(string) error) (string, error) {
+func (r *run) routing(ctx context.Context) (string, error) {
 	output := filepath.Join(r.stage, "routing")
 	if err := os.MkdirAll(output, 0750); err != nil {
 		return "", err
@@ -38,7 +38,7 @@ func (r *run) routing(ctx context.Context, step func(string) error) (string, err
 	if err := r.buildGraph(ctx, output, buildConfig); err != nil {
 		return "", err
 	}
-	if err := step("validate"); err != nil {
+	if err := r.progress.Step("validate", "Validating the routing output"); err != nil {
 		return "", err
 	}
 	if err := r.validateRouting(ctx, output, config); err != nil {
@@ -100,18 +100,34 @@ func (r *run) writeRoutingConfig(config map[string]any, dir, file, listen string
 }
 
 func (r *run) buildGraph(ctx context.Context, output, config string) error {
+	const stages = 6
+	r.progress.Start("Valhalla: preparing time zones (1/6)", "stage", 0, stages)
 	if err := r.timezones(ctx); err != nil {
 		return err
 	}
+	r.progress.Start("Valhalla: building administrative areas (2/6)", "stage", 1, stages)
 	if err := r.command(ctx, "valhalla_build_admins", "-c", config, r.pbf); err != nil {
 		return err
 	}
-	if err := r.command(ctx, "valhalla_build_tiles", "-c", config, r.pbf); err != nil {
-		return err
+	// Valhalla persists its intermediate files at these boundaries. Include buildareas
+	// in the parsing run, and keep edge construction and local tile creation together.
+	for i, stage := range []struct{ label, start, end string }{
+		{"parsing OSM data", "initialize", "buildareas"},
+		{"building tiles", "constructedges", "build"},
+		{"enhancing and finalizing tiles", "enhance", "cleanup"},
+	} {
+		label := fmt.Sprintf("Valhalla: %s (%d/%d)", stage.label, i+3, stages)
+		r.progress.Start(label, "", 0, 0)
+		if err := r.observeCommand(ctx, valhallaProgress(r.progress, label),
+			"valhalla_build_tiles", "-c", config, "-s", stage.start, "-e", stage.end, r.pbf); err != nil {
+			return err
+		}
 	}
+	r.progress.Start("Valhalla: packing tiles (6/6)", "stage", stages-1, stages)
 	if err := r.command(ctx, "valhalla_build_extract", "-c", config); err != nil {
 		return err
 	}
+	r.progress.Update(stages)
 	stat, err := os.Stat(filepath.Join(output, "valhalla_tiles.tar"))
 	if err != nil || stat.Size() == 0 {
 		return fmt.Errorf("Valhalla graph archive is missing or empty")

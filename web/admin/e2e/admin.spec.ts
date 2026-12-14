@@ -1,5 +1,6 @@
 // A real browser exercises login, operator routes and keyboard/mobile coverage controls.
 import { expect, test } from '@playwright/test'
+import type { Dataset, Job } from '../src/api'
 
 test('sign in and manage the gateway at 375px', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 815 })
@@ -7,15 +8,51 @@ test('sign in and manage the gateway at 375px', async ({ page }) => {
     type: 'FeatureCollection',
     features: [{ type:'Feature', properties:{ id:'monaco', name:'Monaco' }, geometry:{ type:'Polygon',coordinates:[[[7.4,43.7],[7.5,43.7],[7.5,43.77],[7.4,43.77],[7.4,43.7]]] } }],
   } }))
+  const now = Math.floor(Date.now() / 1000)
+  let running: Job = {
+    id: 900, dataset: 'routing', action: 'build', state: 'running', scheduled: false, step: 'build',
+    queued: now - 75, started: now - 60, finished: undefined, message: '', cancel_requested: false,
+    progress_done: 42, progress_total: 100, progress_unit: 'tiles', progress_label: 'Valhalla: building tiles (4/6)',
+    step_started: now - 42, progress_updated: now, step_number: 3, step_count: 5, eta: now + 120,
+  }
+  await page.route('**/admin/api/datasets', async route => {
+    const response = await route.fetch()
+    if (!response.ok()) return route.fulfill({ response })
+    const datasets: Dataset[] = await response.json()
+    await route.fulfill({ json: datasets.map(dataset => dataset.name === running.dataset ? { ...dataset, running_job: running } : dataset) })
+  })
+  await page.route('**/admin/api/jobs', async route => {
+    const response = await route.fetch()
+    if (!response.ok()) return route.fulfill({ response })
+    const jobs: Job[] = await response.json()
+    await route.fulfill({ json: [running, ...jobs] })
+  })
   await page.goto('/admin/')
   await page.getByLabel('Password').fill('local-browser-test-only')
   await page.getByRole('button', { name:'Sign in' }).click()
   await expect(page.getByRole('heading', { name:'Overview' })).toBeVisible()
   await expect(page.getByRole('region', { name:'Usage and dataset coverage map' })).toBeVisible()
+  await expect(page.getByRole('progressbar', { name: 'Routing job progress' })).toHaveAttribute('aria-valuenow', '42')
+  await expect(page.getByText('Valhalla: building tiles (4/6)')).toBeVisible()
+  await expect(page.getByText('Step 3 of 5')).toBeVisible()
+  await expect(page.getByText('42 / 100 tiles')).toBeVisible()
+  await expect(page.getByText(/^ETA /)).not.toHaveText('ETA —')
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375)
 
   const navigation = page.getByRole('navigation', { name:'Operator navigation' })
   await navigation.getByRole('link',{ name:'Datasets' }).click()
+  const progress = page.getByRole('progressbar', { name: 'Routing job progress' })
+  await expect(progress).toHaveAttribute('aria-valuenow', '42')
+  await expect(page.getByText('42 / 100 tiles')).toBeVisible()
+  const elapsed = page.getByText(/elapsed$/)
+  const initialElapsed = await elapsed.innerText()
+  await expect(elapsed).not.toHaveText(initialElapsed)
+  running = { ...running, progress_done: 0, progress_total: null, progress_unit: '', step: 'validate', step_number: 4,
+    progress_label: 'Validating the routing output', eta: null }
+  await expect(page.getByText('Validating the routing output')).toBeVisible()
+  await expect(progress).toHaveClass(/indeterminate/)
+  await expect(progress).not.toHaveAttribute('aria-valuenow')
+  await expect(page.getByText('ETA —')).toBeVisible()
   await page.getByRole('button',{ name:'Build now' }).first().click()
   await expect(page.getByRole('dialog')).toContainText('Job #')
   await page.getByRole('button',{ name:'Close dialog' }).click()

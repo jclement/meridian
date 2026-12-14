@@ -19,7 +19,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
-func (r *run) basemap(ctx context.Context, step func(string) error) (string, error) {
+func (r *run) basemap(ctx context.Context) (string, error) {
 	output := filepath.Join(r.stage, "basemap.pmtiles")
 	cache := filepath.Join(r.config.DataDir, "sources", "planetiler")
 	if err := os.MkdirAll(cache, 0750); err != nil {
@@ -29,10 +29,11 @@ func (r *run) basemap(ctx context.Context, step func(string) error) (string, err
 		"--osm_path=" + r.pbf, "--output=" + output, "--download",
 		"--data_dir=" + cache, "--download_dir=" + filepath.Join(cache, "sources"), "--tmpdir=" + filepath.Join(r.stage, "planetiler-tmp"), "--maxzoom=14", "--minzoom=0",
 		"--threads=" + strconv.Itoa(r.config.WorkerThreads)}
-	if err := r.command(ctx, "java", args...); err != nil {
+	r.progress.Start("Starting Planetiler", "", 0, 0)
+	if err := r.observeCommand(ctx, planetilerProgress(r.progress), "java", args...); err != nil {
 		return "", err
 	}
-	if err := step("validate"); err != nil {
+	if err := r.progress.Step("validate", "Validating the basemap output"); err != nil {
 		return "", err
 	}
 	archive, err := tiles.Open(output)

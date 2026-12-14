@@ -43,7 +43,7 @@ func TestTerrainBoundaryTilesAreOpaque(t *testing.T) {
 	if err := insertPatch(ctx, tx, second, terrainPatch{x: 1, y: 0}); err != nil {
 		t.Fatal(err)
 	}
-	if err := finalizeOverviews(ctx, tx); err != nil {
+	if err := finalizeOverviews(ctx, tx, nil); err != nil {
 		t.Fatal(err)
 	}
 

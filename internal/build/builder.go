@@ -34,6 +34,7 @@ type run struct {
 	id            string
 	config        config.Config
 	log           io.Writer
+	progress      *jobs.Reporter
 	regions       []geofabrik.Region
 	coverage      geom.Geometry
 	limits        jobs.Limits
@@ -52,26 +53,27 @@ func New(cfg config.Config, store jobs.Store) *Builder {
 }
 
 // Build executes or rolls back a dataset. Every physical artifact is validated before publish.
-func (b *Builder) Build(ctx context.Context, job jobs.Job, dir string, log io.Writer, step func(string) error) (string, error) {
+func (b *Builder) Build(ctx context.Context, job jobs.Job, dir string, log io.Writer, progress *jobs.Reporter) (string, error) {
 	// A previous failed catalog write must be reconciled before any later build or rollback.
 	if err := b.Recover(ctx); err != nil {
 		return "", fmt.Errorf("reconciling dataset catalog: %w", err)
 	}
 	if job.Action == "rollback" {
-		if err := step("publish"); err != nil {
+		if err := progress.Step("publish", "Rolling back the published generation"); err != nil {
 			return "", err
 		}
 		id, err := b.Rollback(ctx, job.Dataset)
 		return "Rolled back to " + id, err
+	}
+	if err := progress.Step("download", "Checking coverage and sources"); err != nil {
+		return "", err
 	}
 	start := time.Now()
 	run, err := b.prepare(ctx, job, dir, log, start)
 	if err != nil {
 		return "", err
 	}
-	if err := step("download"); err != nil {
-		return "", err
-	}
+	run.progress = progress
 	if err := b.sources(ctx, run); err != nil {
 		return "", err
 	}
@@ -82,7 +84,7 @@ func (b *Builder) Build(ctx context.Context, job jobs.Job, dir string, log io.Wr
 	if job.Scheduled && current.Current != nil && current.Current.Fingerprint == run.signature {
 		return "Sources unchanged. Skipped the scheduled build.", nil
 	}
-	artifact, err := run.build(ctx, step)
+	artifact, err := run.build(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -90,7 +92,7 @@ func (b *Builder) Build(ctx context.Context, job jobs.Job, dir string, log io.Wr
 	if err != nil {
 		return "", err
 	}
-	if err := step("publish"); err != nil {
+	if err := progress.Step("publish", "Publishing the new generation"); err != nil {
 		return "", err
 	}
 	g := jobs.Generation{ID: run.id, Built: time.Now().Unix(), Source: run.sourceStamp, Duration: int64(time.Since(start).Seconds()), Bytes: size, Fingerprint: run.signature}
@@ -154,7 +156,15 @@ func (b *Builder) sources(ctx context.Context, r *run) error {
 	for i, region := range r.regions {
 		_, _ = fmt.Fprintln(r.log, "Checking source", region.Properties.Name)
 		allowance := r.downloadSizes[i] + max(25<<20, r.downloadSizes[i]/20)
-		source, err := b.Source.Download(ctx, region, allowance)
+		label := "Downloading OSM: " + region.Properties.Name
+		r.progress.Start("Checking OSM: "+region.Properties.Name, "", 0, 0)
+		source, err := b.Source.Download(ctx, region, allowance, func(done, total int64) {
+			if done == 0 {
+				r.progress.Start(label, "bytes", 0, total)
+			} else {
+				r.progress.Update(done)
+			}
+		})
 		if err != nil {
 			return err
 		}
@@ -225,9 +235,13 @@ func requireSpace(dir string, required int64) error {
 	return nil
 }
 
-func (r *run) build(ctx context.Context, step func(string) error) (string, error) {
+func (r *run) build(ctx context.Context) (string, error) {
 	if r.job.Dataset != "elevation" {
-		if err := step("merge"); err != nil {
+		label := "Using a single OSM extract"
+		if len(r.mergePaths) > 1 {
+			label = "Merging OSM extracts with osmium"
+		}
+		if err := r.progress.Step("merge", label); err != nil {
 			return "", err
 		}
 		r.pbf = r.mergePaths[0]
@@ -239,27 +253,37 @@ func (r *run) build(ctx context.Context, step func(string) error) (string, error
 			}
 		}
 	}
-	if err := step("build"); err != nil {
+	if err := r.progress.Step("build", "Preparing the dataset build"); err != nil {
 		return "", err
 	}
 	switch r.job.Dataset {
 	case "basemap":
-		return r.basemap(ctx, step)
+		return r.basemap(ctx)
 	case "routing":
-		return r.routing(ctx, step)
+		return r.routing(ctx)
 	case "elevation":
-		return r.elevation(ctx, step)
+		return r.elevation(ctx)
 	default:
 		return "", fmt.Errorf("unknown dataset %q", r.job.Dataset)
 	}
 }
 
 func (r *run) command(ctx context.Context, name string, args ...string) error {
+	return r.runCommand(ctx, r.log, name, args...)
+}
+
+func (r *run) observeCommand(ctx context.Context, parse func(string), name string, args ...string) error {
+	log := &progressLog{log: r.log, parse: parse}
+	defer log.finishLine()
+	return r.runCommand(ctx, log, name, args...)
+}
+
+func (r *run) runCommand(ctx context.Context, output io.Writer, name string, args ...string) error {
 	_, _ = fmt.Fprintln(r.log, "$", name, strings.Join(args, " "))
 	cmd := builderCommand(ctx, name, args...)
 	cmd.Dir = r.stage
 	cmd.Env = append(os.Environ(), "OMP_NUM_THREADS="+strconv.Itoa(r.config.WorkerThreads))
-	cmd.Stdout, cmd.Stderr = r.log, r.log
+	cmd.Stdout, cmd.Stderr = output, output
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()

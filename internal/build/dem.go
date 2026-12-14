@@ -25,6 +25,7 @@ type demCell struct {
 }
 
 func (r *run) demSources(ctx context.Context) error {
+	r.progress.Start("Reading the elevation tile catalog", "", 0, 0)
 	catalog, err := geofabrik.FetchDEMCells(ctx, r.coverage)
 	if err != nil {
 		return err
@@ -38,13 +39,16 @@ func (r *run) demSources(ctx context.Context) error {
 	for _, item := range catalog {
 		cells = append(cells, demCell{DEMCell: item, path: filepath.Join(dir, item.Name+".tif")})
 	}
-	if err := requireSpace(r.config.DataDir, demDiskBudget(cells)); err != nil {
+	required, cached := demDiskBudget(cells)
+	if err := requireSpace(r.config.DataDir, required); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(dir, 0750); err != nil {
 		return err
 	}
 	parts := []string{"copernicus-glo90-terrain-webp-512-hgt3601-v3", r.coverage.AsText()}
+	done := int64(cached)
+	r.progress.Start("Downloading elevation tiles", "cells", done, int64(len(cells)))
 	for _, cell := range cells {
 		changed, err := downloadDEM(ctx, client, cell)
 		if err != nil {
@@ -56,24 +60,27 @@ func (r *run) demSources(ctx context.Context) error {
 		}
 		r.sourceStamp = max(r.sourceStamp, info.ModTime().Unix())
 		if changed {
+			done++
+			r.progress.Update(done)
 			_, _ = fmt.Fprintln(r.log, "Downloaded DEM cell", cell.Name)
 		}
 		parts = append(parts, fmt.Sprintf("%s:%d:%d", cell.Name, info.Size(), info.ModTime().Unix()))
 		r.dem = append(r.dem, cell)
 	}
+	r.progress.Update(int64(len(cells)))
 	r.signature = fingerprint(parts)
 	return nil
 }
 
-func demDiskBudget(cells []demCell) int64 {
+func demDiskBudget(cells []demCell) (required int64, cached int) {
 	// Cached inputs already occupy disk. Output and patch scratch still need room.
-	required := int64(len(cells))*demOutputPerCell + demRasterScratch
+	required = int64(len(cells))*demOutputPerCell + demRasterScratch
 	for _, cell := range cells {
-		if !demCached(cell.path) {
-			required += maxDEMSize
+		if demCached(cell.path) {
+			cached++
 		}
 	}
-	return required
+	return required + int64(len(cells)-cached)*maxDEMSize, cached
 }
 
 func demCached(path string) bool {

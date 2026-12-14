@@ -22,6 +22,7 @@ import (
 	"github.com/HugoSmits86/nativewebp"
 	"github.com/jclement/meridian/internal/geo"
 	"github.com/jclement/meridian/internal/geofabrik"
+	"github.com/jclement/meridian/internal/jobs"
 	"github.com/jclement/meridian/internal/tiles"
 	_ "golang.org/x/image/webp"
 )
@@ -52,7 +53,7 @@ func (r *run) packTerrain(ctx context.Context, vrt, destination string) error {
 	if err := r.renderTerrainPatches(ctx, tx, vrt); err != nil {
 		return err
 	}
-	if err := finalizeOverviews(ctx, tx); err != nil {
+	if err := finalizeOverviews(ctx, tx, r.progress); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -142,7 +143,7 @@ func mergeOverview(ctx context.Context, tx *sql.Tx, z, x, row int, body []byte) 
 
 // Overview tiles can have contributions from multiple patches, so their masks stay intact
 // until the last patch has been inserted. Updating by key keeps only one tile blob in memory.
-func finalizeOverviews(ctx context.Context, tx *sql.Tx) error {
+func finalizeOverviews(ctx context.Context, tx *sql.Tx, progress *jobs.Reporter) error {
 	type tileKey struct{ z, x, row int }
 	rows, err := tx.QueryContext(ctx, "SELECT zoom_level,tile_column,tile_row FROM tiles WHERE zoom_level<?", terrainPatchZoom)
 	if err != nil {
@@ -160,9 +161,15 @@ func finalizeOverviews(ctx context.Context, tx *sql.Tx) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for _, key := range keys {
+	if progress != nil {
+		progress.Start("Finalizing merged terrain overviews", "tiles", 0, int64(len(keys)))
+	}
+	for i, key := range keys {
 		if err := finalizeOverview(ctx, tx, key.z, key.x, key.row); err != nil {
 			return fmt.Errorf("finalizing terrain overview %d/%d/%d: %w", key.z, key.x, (1<<key.z)-1-key.row, err)
+		}
+		if progress != nil {
+			progress.Update(int64(i + 1))
 		}
 	}
 	return nil

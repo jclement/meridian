@@ -27,6 +27,7 @@ func (r *run) terrain(ctx context.Context, vrt, output string) error {
 	if err := r.packTerrain(ctx, vrt, mbtiles); err != nil {
 		return err
 	}
+	r.progress.Start("Packing terrain as PMTiles", "", 0, 0)
 	archive := filepath.Join(output, "terrain.pmtiles")
 	if err := r.command(ctx, "pmtiles", "convert", mbtiles, archive); err != nil {
 		return err
@@ -43,10 +44,13 @@ func (r *run) writeCoverage(archive string) error {
 }
 
 func (r *run) renderTerrainPatches(ctx context.Context, tx *sql.Tx, vrt string) error {
+	r.progress.Start("Planning terrain patches", "", 0, 0)
+	var patches []terrainPatch
+	envelope := r.coverage.Envelope()
 	for x := uint32(0); x < 1<<terrainPatchZoom; x++ {
 		for y := uint32(0); y < 1<<terrainPatchZoom; y++ {
 			bounds := geo.Rectangle(geo.TileBounds(terrainPatchZoom, x, y))
-			if !r.coverage.Envelope().Intersects(bounds) {
+			if !envelope.Intersects(bounds) {
 				continue
 			}
 			clipped, err := geom.Intersection(r.coverage, bounds.AsGeometry())
@@ -56,11 +60,15 @@ func (r *run) renderTerrainPatches(ctx context.Context, tx *sql.Tx, vrt string) 
 			if clipped.Area() == 0 {
 				continue
 			}
-			patch := terrainPatch{x, y, clipped}
-			if err := r.renderTerrainPatch(ctx, tx, vrt, patch); err != nil {
-				return err
-			}
+			patches = append(patches, terrainPatch{x, y, clipped})
 		}
+	}
+	r.progress.Start("Rendering terrain patches and merging their overviews", "patches", 0, int64(len(patches)))
+	for i, patch := range patches {
+		if err := r.renderTerrainPatch(ctx, tx, vrt, patch); err != nil {
+			return err
+		}
+		r.progress.Update(int64(i + 1))
 	}
 	return nil
 }

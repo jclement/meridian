@@ -22,24 +22,27 @@ const (
 	terrainMaxZoom  = 11
 )
 
-func (r *run) elevation(ctx context.Context, step func(string) error) (string, error) {
+func (r *run) elevation(ctx context.Context) (string, error) {
 	output := filepath.Join(r.stage, "elevation")
 	if err := os.MkdirAll(output, 0750); err != nil {
 		return "", err
 	}
+	r.progress.Start("Preparing the elevation mosaic", "", 0, 0)
 	vrt, err := r.demMosaic(ctx)
 	if err != nil {
 		return "", err
 	}
-	for _, cell := range r.dem {
+	r.progress.Start("Converting elevation cells to HGT", "cells", 0, int64(len(r.dem)))
+	for i, cell := range r.dem {
 		if err := r.hgtCell(ctx, cell, vrt, output); err != nil {
 			return "", err
 		}
+		r.progress.Update(int64(i + 1))
 	}
 	if err := r.terrain(ctx, vrt, output); err != nil {
 		return "", err
 	}
-	if err := step("validate"); err != nil {
+	if err := r.progress.Step("validate", "Validating the elevation output"); err != nil {
 		return "", err
 	}
 	return output, r.validateElevation(ctx, vrt, output)

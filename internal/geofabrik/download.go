@@ -60,7 +60,7 @@ func (c *Client) Size(ctx context.Context, region Region) (int64, error) {
 }
 
 // Download atomically refreshes the cached PBF and returns its content fingerprint.
-func (c *Client) Download(ctx context.Context, region Region, limit int64) (Source, error) {
+func (c *Client) Download(ctx context.Context, region Region, limit int64, progress func(done, total int64)) (Source, error) {
 	address := region.Properties.URLs["pbf"]
 	if !sourceURL(address) {
 		return Source{}, fmt.Errorf("invalid extract URL")
@@ -88,7 +88,7 @@ func (c *Client) Download(ctx context.Context, region Region, limit int64) (Sour
 	if res.StatusCode != http.StatusOK {
 		return Source{}, fmt.Errorf("downloading %s: HTTP %d", region.Properties.ID, res.StatusCode)
 	}
-	fresh, err := saveDownload(path, res, limit)
+	fresh, err := saveDownload(path, res, limit, progress)
 	if err != nil {
 		return Source{}, fmt.Errorf("saving %s: %w", region.Properties.ID, err)
 	}
@@ -104,7 +104,7 @@ func source(path string, v validator) Source {
 	return Source{Path: path, Digest: v.Digest, Timestamp: stamp, Bytes: v.Bytes}
 }
 
-func saveDownload(path string, res *http.Response, limit int64) (validator, error) {
+func saveDownload(path string, res *http.Response, limit int64, progress func(done, total int64)) (validator, error) {
 	if res.ContentLength > limit {
 		return validator{}, fmt.Errorf("extract grew beyond the reserved space")
 	}
@@ -114,7 +114,13 @@ func saveDownload(path string, res *http.Response, limit int64) (validator, erro
 	}
 	defer os.Remove(temp.Name())
 	hash := sha256.New()
-	count, copyErr := io.Copy(io.MultiWriter(temp, hash), io.LimitReader(res.Body, limit+1))
+	var output io.Writer = io.MultiWriter(temp, hash)
+	if progress != nil {
+		total := max(0, res.ContentLength)
+		progress(0, total)
+		output = &downloadProgress{output: output, report: progress, total: total}
+	}
+	count, copyErr := io.Copy(output, io.LimitReader(res.Body, limit+1))
 	closeErr := temp.Close()
 	if copyErr != nil {
 		return validator{}, copyErr
@@ -156,4 +162,19 @@ func writeAtomic(path string, body []byte) error {
 		return closeErr
 	}
 	return os.Rename(temp.Name(), path)
+}
+
+type downloadProgress struct {
+	output      io.Writer
+	report      func(done, total int64)
+	done, total int64
+}
+
+func (p *downloadProgress) Write(data []byte) (int, error) {
+	n, err := p.output.Write(data)
+	if n > 0 {
+		p.done += int64(n)
+		p.report(p.done, p.total)
+	}
+	return n, err
 }

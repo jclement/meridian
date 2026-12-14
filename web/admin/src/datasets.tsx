@@ -4,12 +4,14 @@ import { CalendarClock, Play, RotateCcw, Terminal } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 import { admin, type Dataset, type Job, useAdmin } from './api'
 import { age, csv, dateTime, download, Empty, ErrorText, formatBytes, Modal, PageHeading, Panel, Status, title } from './common'
+import { JobProgress } from './job-progress'
 
 export function Datasets() {
   const queries = useQueryClient()
   const datasets = useAdmin<Dataset[]>('/datasets', 5000)
   const jobs = useAdmin<Job[]>('/jobs', 2500)
   const active = jobs.data?.filter(job => job.state === 'queued' || job.state === 'running').length ?? 0
+  const running = jobs.data?.find(job => job.state === 'running')
   const [selected, setSelected] = useState<Job>()
   const [schedule, setSchedule] = useState<Dataset>()
   const [rollback, setRollback] = useState<Dataset>()
@@ -31,6 +33,7 @@ export function Datasets() {
           <dt>Published</dt><dd>{dateTime(dataset.current?.built)}</dd><dt>Disk size</dt><dd>{formatBytes(dataset.current?.bytes)}</dd>
           <dt>Build duration</dt><dd>{dataset.current ? `${dataset.current.duration_seconds}s` : '—'}</dd><dt>Next run</dt><dd>{dateTime(dataset.next_run)}</dd>
           <dt>Schedule</dt><dd><code>{dataset.schedule || 'Disabled'}</code></dd></dl>
+        {running?.dataset === dataset.name && <JobProgress job={running} />}
         <div className="toolbar">
           <button className="primary" disabled={action.isPending} onClick={() => action.mutate(`/datasets/${dataset.name}/build`)}><Play size={14} />Build now</button>
           <button onClick={() => setSchedule(dataset)}><CalendarClock size={14} />Schedule</button>
@@ -102,9 +105,10 @@ function JobLog({ job, onClose }: { job: Job; onClose: () => void }) {
   }, [job.id, queries])
   const current = terminal ?? job
   return <Modal title={`Job #${job.id} · ${title(job.dataset)}`} onClose={onClose}>
-    <div className="toolbar"><Status state={current.state} /><span className="muted">{current.step || 'Waiting for worker'}</span>
+    <div className="toolbar"><Status state={current.state} />{current.state !== 'running' && <span className="muted">{current.step || 'Waiting for worker'}</span>}
       {['queued','running'].includes(current.state) && current.step !== 'publish' && <button onClick={() => cancel.mutate()} disabled={cancel.isPending || current.cancel_requested}>{current.cancel_requested ? 'Cancelling…' : 'Cancel job'}</button>}
     </div>
+    {current.state === 'running' && <JobProgress job={current} />}
     <ErrorText error={cancel.error} />
     {current.message && <p>{current.message}</p>}
     <pre className="job-log">{log || streamStatus || 'Waiting for log output…'}</pre>

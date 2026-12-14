@@ -3,6 +3,7 @@ import { Activity, ArrowDownToLine, Database, Globe2, Layers3, Route } from 'luc
 import { useMemo, useState } from 'react'
 import { groups, type Dataset, type KeyRecord, type Regions, type Selection, type Usage, type UsageRow, useAdmin } from './api'
 import { age, dateTime, Empty, ErrorText, formatBytes, formatNumber, PageHeading, Panel, Status, title } from './common'
+import { JobProgress } from './job-progress'
 import { MapPanel } from './map'
 
 const colors = { tiles: '#4ad8a0', routing: '#64a8ed', elevation: '#e0af5d', geocode: '#aa94e2' }
@@ -12,7 +13,7 @@ export function Dashboard() {
   const [tiles, setTiles] = useState(true)
   const [routes, setRoutes] = useState(false)
   const usage = useAdmin<Usage>(`/usage?window=${window}`, 60000)
-  const datasets = useAdmin<Dataset[]>('/datasets', 15000)
+  const datasets = useAdmin<Dataset[]>('/datasets', items => items?.some(item => item.running_job) ? 5000 : 15000)
   const keys = useAdmin<KeyRecord[]>('/keys')
   const selection = useAdmin<Selection>('/coverage')
   const regions = useAdmin<Regions>('/coverage/index')
@@ -52,6 +53,7 @@ export function Dashboard() {
             <code>{dataset.current?.id ?? 'Awaiting first build'}</code>
             <dl><dt>Data age</dt><dd>{age(dataset.current?.source_timestamp)}</dd><dt>Size</dt><dd>{formatBytes(dataset.current?.bytes)}</dd>
               <dt>Next refresh</dt><dd>{dateTime(dataset.next_run)}</dd></dl>
+            {dataset.running_job && <JobProgress job={dataset.running_job} />}
           </div>)}
         </div>
       </Panel>
