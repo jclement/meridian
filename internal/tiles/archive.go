@@ -8,10 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"sync"
 
+	"github.com/jclement/mapsrv/internal/geo"
+	"github.com/peterstace/simplefeatures/geom"
 	"github.com/protomaps/go-pmtiles/pmtiles"
 )
 
@@ -20,13 +21,16 @@ const maxSectionSize = 32 << 20
 var errBadSection = errors.New("invalid PMTiles section")
 
 type Archive struct {
-	Header   pmtiles.HeaderV3
-	Metadata []byte
-	file     *os.File
-	size     uint64
-	root     []pmtiles.EntryV3
-	mu       sync.Mutex
-	leaves   map[uint64][]pmtiles.EntryV3
+	Header       pmtiles.HeaderV3
+	Metadata     []byte
+	coverage     geom.Geometry
+	coverageJSON []byte
+	polygons     []geom.Geometry
+	file         *os.File
+	size         uint64
+	root         []pmtiles.EntryV3
+	mu           sync.Mutex
+	leaves       map[uint64][]pmtiles.EntryV3
 }
 
 // Open loads a PMTiles header, metadata and root directory from a generation file.
@@ -44,6 +48,10 @@ func Open(path string) (*Archive, error) {
 	if err := archive.load(); err != nil {
 		file.Close()
 		return nil, fmt.Errorf("reading PMTiles: %w", err)
+	}
+	if err := archive.loadCoverage(path); err != nil {
+		file.Close()
+		return nil, fmt.Errorf("reading generation coverage: %w", err)
 	}
 	return archive, nil
 }
@@ -179,14 +187,40 @@ func (a *Archive) Bounds() [4]float64 {
 	return [4]float64{float64(h.MinLonE7) / 1e7, float64(h.MinLatE7) / 1e7, float64(h.MaxLonE7) / 1e7, float64(h.MaxLatE7) / 1e7}
 }
 
-// ContainsTile reports whether an XYZ cell intersects the coverage bounding box.
+func (a *Archive) loadCoverage(path string) error {
+	body, err := os.ReadFile(path + geo.CoverageSuffix)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	coverage, err := geom.UnmarshalGeoJSON(body)
+	if err != nil {
+		return err
+	}
+	if coverage.Area() == 0 {
+		return fmt.Errorf("generation coverage is empty")
+	}
+	a.coverage = coverage
+	a.coverageJSON = body
+	a.polygons = coverage.Dump()
+	return nil
+}
+
+// ContainsTile reports whether an XYZ cell intersects this generation's coverage.
 func (a *Archive) ContainsTile(z uint8, x, y uint32) bool {
 	if z < a.Header.MinZoom || z > a.Header.MaxZoom {
 		return false
 	}
-	n := math.Exp2(float64(z))
-	lat := func(row uint32) float64 { return math.Atan(math.Sinh(math.Pi*(1-2*float64(row)/n))) * 180 / math.Pi }
-	west, east := float64(x)*360/n-180, float64(x+1)*360/n-180
-	b := a.Bounds()
-	return west <= b[2] && east >= b[0] && lat(y+1) <= b[3] && lat(y) >= b[1]
+	cell := geo.Rectangle(geo.TileBounds(z, x, y))
+	if len(a.polygons) == 0 {
+		return geo.Rectangle(a.Bounds()).Intersects(cell)
+	}
+	for _, polygon := range a.polygons {
+		if polygon.Envelope().Intersects(cell) && geom.Intersects(polygon, cell.AsGeometry()) {
+			return true
+		}
+	}
+	return false
 }

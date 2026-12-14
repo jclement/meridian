@@ -19,6 +19,7 @@ import (
 	"github.com/jclement/mapsrv/internal/config"
 	"github.com/jclement/mapsrv/internal/geofabrik"
 	"github.com/jclement/mapsrv/internal/jobs"
+	"github.com/peterstace/simplefeatures/geom"
 )
 
 type Builder struct {
@@ -34,7 +35,7 @@ type run struct {
 	config        config.Config
 	log           io.Writer
 	regions       []geofabrik.Region
-	bounds        geofabrik.Bounds
+	coverage      geom.Geometry
 	limits        jobs.Limits
 	elevationID   string
 	pbf           string
@@ -109,7 +110,7 @@ func (b *Builder) prepare(ctx context.Context, job jobs.Job, dir string, log io.
 	if err != nil {
 		return nil, err
 	}
-	r.bounds, err = span(r.regions)
+	r.coverage, err = geofabrik.Coverage(r.regions)
 	if err != nil {
 		return nil, err
 	}
@@ -127,19 +128,6 @@ func (b *Builder) prepare(ctx context.Context, job jobs.Job, dir string, log io.
 		}
 	}
 	return r, nil
-}
-
-func span(regions []geofabrik.Region) (geofabrik.Bounds, error) {
-	union := geofabrik.Bounds{180, 90, -180, -90}
-	for _, region := range regions {
-		bounds, err := region.Bounds()
-		if err != nil {
-			return union, err
-		}
-		union[0], union[1] = min(union[0], bounds[0]), min(union[1], bounds[1])
-		union[2], union[3] = max(union[2], bounds[2]), max(union[3], bounds[3])
-	}
-	return union, nil
 }
 
 func (b *Builder) sources(ctx context.Context, r *run) error {

@@ -76,3 +76,29 @@ func TestTiles(t *testing.T) {
 		t.Fatal("generation was not reloaded")
 	}
 }
+
+func TestDisjointGenerationCoverage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "basemap.pmtiles")
+	body, err := os.ReadFile("testdata/basemap.pmtiles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	coverage := `{"type":"MultiPolygon","coordinates":[[[[170,10],[180,10],[180,40],[170,40],[170,10]]],[[[-180,10],[-170,10],[-170,40],[-180,40],[-180,10]]]]}`
+	if err := os.WriteFile(path+".coverage.geojson", []byte(coverage), 0600); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	if !archive.ContainsTile(1, 0, 0) || !archive.ContainsTile(1, 1, 0) {
+		t.Fatal("coverage missing one side of the meridian")
+	}
+	if archive.ContainsTile(1, 0, 1) || archive.ContainsTile(1, 1, 1) {
+		t.Fatal("coverage extended south of the equator")
+	}
+}

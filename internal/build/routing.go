@@ -15,6 +15,7 @@ import (
 	"github.com/jclement/mapsrv/internal/geo"
 	"github.com/jclement/mapsrv/internal/geofabrik"
 	"github.com/jclement/mapsrv/internal/routing"
+	"github.com/peterstace/simplefeatures/geom"
 )
 
 func (r *run) routing(ctx context.Context, step func(string) error) (string, error) {
@@ -174,11 +175,15 @@ func (r *run) validateRouting(parent context.Context, output string, config map[
 
 func (r *run) sampleRoute(ctx context.Context, client *routing.Client) error {
 	for _, region := range r.regions {
+		shape, err := region.Coverage()
+		if err != nil {
+			return err
+		}
 		points := probePoints(region)
 		for _, from := range points {
 			for _, offset := range []float64{.003, .01, .001, .04} {
 				to := geo.Point{Lat: from.Lat + offset, Lon: from.Lon + offset}
-				if !region.Contains(to) {
+				if !geom.Intersects(shape, geom.NewPointXY(to.Lon, to.Lat).AsGeometry()) {
 					continue
 				}
 				payload := map[string]any{"locations": []geo.Point{from, to}, "costing": "pedestrian"}
@@ -212,7 +217,7 @@ func routeAnswered(status int, body io.Reader) bool {
 }
 
 func probePoints(region geofabrik.Region) []geo.Point {
-	bounds, err := region.Bounds()
+	shape, err := region.Coverage()
 	if err != nil {
 		return nil
 	}
@@ -221,14 +226,17 @@ func probePoints(region geofabrik.Region) []geo.Point {
 		{Lat: 37.777, Lon: -122.419}, {Lat: 48.858, Lon: 2.347}, {Lat: 51.502, Lon: -0.117},
 		{Lat: 52.519, Lon: 13.398}, {Lat: 43.650, Lon: -79.381}, {Lat: 35.683, Lon: 139.762},
 	}
-	for _, row := range []float64{.5, .25, .75, .1, .9} {
-		for _, column := range []float64{.5, .25, .75, .1, .9} {
-			known = append(known, geo.Point{Lon: bounds[0] + (bounds[2]-bounds[0])*column, Lat: bounds[1] + (bounds[3]-bounds[1])*row})
+	for _, piece := range shape.Dump() {
+		bounds := geo.Box(piece.Envelope())
+		for _, row := range []float64{.5, .25, .75, .1, .9} {
+			for _, column := range []float64{.5, .25, .75, .1, .9} {
+				known = append(known, geo.Point{Lon: bounds[0] + (bounds[2]-bounds[0])*column, Lat: bounds[1] + (bounds[3]-bounds[1])*row})
+			}
 		}
 	}
 	out := []geo.Point{}
 	for _, point := range known {
-		if region.Contains(point) {
+		if geom.Intersects(shape, geom.NewPointXY(point.Lon, point.Lat).AsGeometry()) {
 			out = append(out, point)
 		}
 	}

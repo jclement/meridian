@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"image/draw"
 	"io"
 	"io/fs"
 	"math"
@@ -17,12 +18,14 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/HugoSmits86/nativewebp"
 	"github.com/jclement/mapsrv/internal/geo"
+	"github.com/jclement/mapsrv/internal/geofabrik"
 	"github.com/jclement/mapsrv/internal/tiles"
 	_ "golang.org/x/image/webp"
 )
 
-func (r *run) packTerrain(ctx context.Context, dir, destination string) error {
+func (r *run) packTerrain(ctx context.Context, vrt, destination string) error {
 	db, err := sql.Open("sqlite", destination)
 	if err != nil {
 		return err
@@ -39,34 +42,34 @@ func (r *run) packTerrain(ctx context.Context, dir, destination string) error {
 	if err != nil {
 		return err
 	}
-	b := r.bounds
+	b := geo.Box(r.coverage.Envelope())
+	center, _ := r.coverage.PointOnSurface().Coordinates()
 	for name, value := range map[string]string{"name": "Copernicus GLO-90 terrain", "format": "webp", "type": "overlay", "version": "1",
 		"attribution": tiles.TerrainAttribution, "bounds": fmt.Sprintf("%f,%f,%f,%f", b[0], b[1], b[2], b[3]),
-		"center": fmt.Sprintf("%f,%f,8", (b[0]+b[2])/2, (b[1]+b[3])/2), "minzoom": "0", "maxzoom": "11"} {
+		"center": fmt.Sprintf("%f,%f,8", center.X, center.Y), "minzoom": "0", "maxzoom": "11"} {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO metadata VALUES (?,?)", name, value); err != nil {
 			return err
 		}
 	}
-	insert, err := tx.PrepareContext(ctx, "INSERT INTO tiles VALUES (?,?,?,?)")
-	if err != nil {
+	if err := r.renderTerrainPatches(ctx, tx, vrt); err != nil {
 		return err
 	}
-	defer insert.Close()
-	if err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+	return tx.Commit()
+}
+
+func insertPatch(ctx context.Context, tx *sql.Tx, dir string, patch terrainPatch) error {
+	return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if entry.IsDir() || filepath.Ext(path) != ".webp" {
 			return nil
 		}
-		return insertXYZ(ctx, insert, dir, path)
-	}); err != nil {
-		return err
-	}
-	return tx.Commit()
+		return insertXYZ(ctx, tx, dir, path, patch)
+	})
 }
 
-func insertXYZ(ctx context.Context, insert *sql.Stmt, dir, path string) error {
+func insertXYZ(ctx context.Context, tx *sql.Tx, dir, path string, patch terrainPatch) error {
 	rel, err := filepath.Rel(dir, path)
 	if err != nil {
 		return err
@@ -81,12 +84,50 @@ func insertXYZ(ctx context.Context, insert *sql.Stmt, dir, path string) error {
 	if e1 != nil || e2 != nil || e3 != nil || z < 0 || z > terrainMaxZoom || x < 0 || x >= 1<<z || y < 0 || y >= 1<<z {
 		return fmt.Errorf("invalid terrain tile: %s", rel)
 	}
-	file, err := os.ReadFile(path)
+	if z >= terrainPatchZoom && (uint32(x>>(z-terrainPatchZoom)) != patch.x || uint32(y>>(z-terrainPatchZoom)) != patch.y) {
+		return nil
+	}
+	body, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	_, err = insert.ExecContext(ctx, z, x, (1<<z)-1-y, file)
+	row := (1 << z) - 1 - y
+	if z < terrainPatchZoom {
+		body, err = mergeOverview(ctx, tx, z, x, row, body)
+		if err != nil {
+			return err
+		}
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO tiles VALUES (?,?,?,?)
+		ON CONFLICT DO UPDATE SET tile_data=excluded.tile_data`, z, x, row, body)
 	return err
+}
+
+func mergeOverview(ctx context.Context, tx *sql.Tx, z, x, row int, body []byte) ([]byte, error) {
+	var previous []byte
+	err := tx.QueryRowContext(ctx, "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?", z, x, row).Scan(&previous)
+	if err == sql.ErrNoRows {
+		return body, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	background, _, err := image.Decode(bytes.NewReader(previous))
+	if err != nil {
+		return nil, err
+	}
+	foreground, _, err := image.Decode(bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	merged := image.NewNRGBA(background.Bounds())
+	draw.Draw(merged, merged.Bounds(), background, background.Bounds().Min, draw.Src)
+	draw.Draw(merged, merged.Bounds(), foreground, foreground.Bounds().Min, draw.Over)
+	var encoded bytes.Buffer
+	if err := nativewebp.Encode(&encoded, merged, nil); err != nil {
+		return nil, err
+	}
+	return encoded.Bytes(), nil
 }
 
 func (r *run) validateElevation(ctx context.Context, vrt, output string) error {
@@ -123,8 +164,8 @@ func (r *run) validateElevation(ctx context.Context, vrt, output string) error {
 }
 
 func sampleHGT(output string, point geo.Point) (float64, error) {
-	cell := demCell{lat: int(math.Floor(point.Lat)), lon: int(math.Floor(point.Lon))}
-	name := hgtName(cell.lat, cell.lon)
+	cell := geofabrik.DEMCell{Lat: int(math.Floor(point.Lat)), Lon: int(math.Floor(point.Lon))}
+	name := hgtName(cell.Lat, cell.Lon)
 	file, err := os.Open(filepath.Join(output, "hgt", name[:3], name+".hgt.gz"))
 	if err != nil {
 		return 0, err

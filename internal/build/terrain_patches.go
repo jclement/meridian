@@ -1,0 +1,127 @@
+// Terrain renders small, independently clipped raster pieces and merges their low-zoom overviews.
+package build
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+
+	"github.com/jclement/mapsrv/internal/geo"
+	"github.com/peterstace/simplefeatures/geom"
+)
+
+// Align patch edges with XYZ to avoid having two pieces own the same detailed tile.
+const terrainPatchZoom = 5
+
+type terrainPatch struct {
+	x, y  uint32
+	shape geom.Geometry
+}
+
+func (r *run) terrain(ctx context.Context, vrt, output string) error {
+	mbtiles := filepath.Join(r.stage, "terrain.mbtiles")
+	if err := r.packTerrain(ctx, vrt, mbtiles); err != nil {
+		return err
+	}
+	archive := filepath.Join(output, "terrain.pmtiles")
+	if err := r.command(ctx, "pmtiles", "convert", mbtiles, archive); err != nil {
+		return err
+	}
+	return r.writeCoverage(archive)
+}
+
+func (r *run) writeCoverage(archive string) error {
+	body, err := r.coverage.MarshalJSON()
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(archive+geo.CoverageSuffix, body, 0640)
+}
+
+func (r *run) renderTerrainPatches(ctx context.Context, tx *sql.Tx, vrt string) error {
+	for x := uint32(0); x < 1<<terrainPatchZoom; x++ {
+		for y := uint32(0); y < 1<<terrainPatchZoom; y++ {
+			bounds := geo.Rectangle(geo.TileBounds(terrainPatchZoom, x, y))
+			if !r.coverage.Envelope().Intersects(bounds) {
+				continue
+			}
+			clipped, err := geom.Intersection(r.coverage, bounds.AsGeometry())
+			if err != nil {
+				return fmt.Errorf("clipping terrain patch %d/%d: %w", x, y, err)
+			}
+			if clipped.Area() == 0 {
+				continue
+			}
+			patch := terrainPatch{x, y, clipped}
+			if err := r.renderTerrainPatch(ctx, tx, vrt, patch); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (r *run) renderTerrainPatch(ctx context.Context, tx *sql.Tx, vrt string, patch terrainPatch) error {
+	dir, err := os.MkdirTemp(r.stage, "terrain-patch-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	cutline := filepath.Join(dir, "coverage.geojson")
+	clipped := filepath.Join(dir, "meters.tif")
+	rgb := filepath.Join(dir, "terrain-rgb.tif")
+	xyz := filepath.Join(dir, "xyz")
+	if err := writeCutline(cutline, patch.shape); err != nil {
+		return err
+	}
+	if err := r.clipDEM(ctx, vrt, clipped, cutline, geo.Box(patch.shape.Envelope())); err != nil {
+		return err
+	}
+	if err := r.terrainRGB(ctx, clipped, rgb); err != nil {
+		return err
+	}
+	// Lossless encoding and nearest-neighbor tiling preserve carries between RGB channels.
+	if err := r.command(ctx, "gdal2tiles.py", "--profile=mercator", "--xyz", "--zoom=0-11", "--tilesize=512",
+		"--webviewer=none", "--resampling=near", "--tiledriver=WEBP", "--webp-lossless", "--exclude",
+		"--processes="+strconv.Itoa(r.config.WorkerThreads), rgb, xyz); err != nil {
+		return err
+	}
+	return insertPatch(ctx, tx, xyz, patch)
+}
+
+func writeCutline(path string, shape geom.Geometry) error {
+	var polygons []geom.Polygon
+	for _, part := range shape.Dump() {
+		if polygon, ok := part.AsPolygon(); ok {
+			polygons = append(polygons, polygon)
+		}
+	}
+	feature := geom.GeoJSONFeature{Geometry: geom.NewMultiPolygon(polygons).AsGeometry()}
+	body, err := json.Marshal(geom.GeoJSONFeatureCollection{Features: []geom.GeoJSONFeature{feature}})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, body, 0640)
+}
+
+func (r *run) clipDEM(ctx context.Context, vrt, target, cutline string, b [4]float64) error {
+	return r.command(ctx, "gdalwarp", "-overwrite", "-t_srs", "EPSG:4326", "-te", decimal(b[0]), decimal(b[1]), decimal(b[2]), decimal(b[3]),
+		"-tr", "0.000833333333", "0.000833333333", "-tap", "-ot", "Float32", "-r", "bilinear", "-dstnodata", "-32768",
+		"-cutline", cutline, "-dstalpha", "-co", "COMPRESS=DEFLATE", "-co", "BIGTIFF=IF_SAFER", vrt, target)
+}
+
+func (r *run) terrainRGB(ctx context.Context, input, output string) error {
+	encoded := "floor(clip((where(A==-32768,0,A)+10000)*10,0,16777215)+0.5)"
+	raw := output + ".tif"
+	args := []string{"-A", input, "-B", input, "--B_band=2", "--type=Byte", "--hideNoData", "--NoDataValue=none",
+		"--co=COMPRESS=DEFLATE", "--co=BIGTIFF=IF_SAFER", "--calc=floor(" + encoded + "/65536)",
+		"--calc=floor(" + encoded + "/256)%256", "--calc=" + encoded + "%256", "--calc=where(B>0,255,0)", "--outfile=" + raw, "--overwrite"}
+	if err := r.command(ctx, "gdal_calc.py", args...); err != nil {
+		return err
+	}
+	return r.command(ctx, "gdal_translate", "-colorinterp", "red,green,blue,alpha", "-co", "COMPRESS=DEFLATE", "-co", "BIGTIFF=IF_SAFER", raw, output)
+}

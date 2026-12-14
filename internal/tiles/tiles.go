@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jclement/mapsrv/internal/geo"
 	"github.com/jclement/mapsrv/internal/httpx"
 	"github.com/protomaps/go-pmtiles/pmtiles"
 )
@@ -173,6 +174,12 @@ func (h handler) tileJSON(w http.ResponseWriter, r *http.Request) {
 	if err != nil || json.Unmarshal(raw, &data) != nil {
 		httpx.Error(w, 500, "internal_error", "Could not read tile metadata.")
 		return
+	}
+	if len(g.archive.coverageJSON) > 0 {
+		center, _ := g.archive.coverage.PointOnSurface().Coordinates()
+		data["center"] = []float64{center.X, center.Y, float64(g.archive.Header.CenterZoom)}
+		data["bounds"] = geo.Box(g.archive.coverage.Envelope())
+		data["coverage"] = json.RawMessage(g.archive.coverageJSON)
 	}
 	ext, _, _ := tileFormat(name, g.archive.Header.TileType)
 	data["tiles"] = []string{WithKey(h.base+"/tiles/"+name+"/{z}/{x}/{y}."+ext, r)}

@@ -3,6 +3,8 @@ module github.com/jclement/mapsrv
 go 1.27.0
 
 require (
+	github.com/HugoSmits86/nativewebp v1.3.0
+	github.com/peterstace/simplefeatures v0.59.0
 	github.com/protomaps/go-pmtiles v1.31.2
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/spf13/cobra v1.10.2

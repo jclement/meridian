@@ -112,7 +112,7 @@ back, exposed as an admin action), then delete older ones.
 |---|---|---|---|
 | `basemap` | coverage PBF | Planetiler, OpenMapTiles schema, z0–14 | `tiles/basemap/*.pmtiles` |
 | `routing` | coverage PBF + elevation HGT | `valhalla_build_config`, `valhalla_build_admins`, `valhalla_build_timezones`, `valhalla_build_tiles`, `valhalla_build_extract` | `valhalla/<gen>/` |
-| `elevation` | Copernicus GLO-90 tiles intersecting coverage bbox | GDAL → (a) 3601×3601 gzip-compressed Skadi HGT for Valhalla, (b) Mapbox Terrain-RGB raster-DEM tiles z0–11 (512 px suggested) → PMTiles | `elevation/<gen>/{hgt/,terrain.pmtiles}` |
+| `elevation` | Copernicus GLO-90 tiles intersecting coverage polygons | GDAL → (a) 3601×3601 gzip-compressed Skadi HGT for Valhalla, (b) Mapbox Terrain-RGB raster-DEM tiles z0–11 (512 px suggested) → PMTiles | `elevation/<gen>/{hgt/,terrain.pmtiles}` |
 
 Dependency: `routing` uses the current `elevation` output if present (grades and `/height`);
 building elevation first is the default order for a full refresh.
@@ -148,7 +148,8 @@ Every endpoint group has an access policy (§6). CORS is enabled for allowed ori
   param through, so a client only needs the TileJSON URL (or style URL) with a key.
 - `GET /tiles/{tileset}/{z}/{x}/{y}.{ext}` — `basemap` → `.mvt` (also accept `.pbf`),
   gzip-encoded as stored, `Content-Type: application/vnd.mapbox-vector-tile`;
-  `terrain` → `.webp` or `.png` as built. 204 for an empty tile inside bounds, 404 outside.
+  `terrain` → `.webp` or `.png` as built. 204 for an empty tile intersecting coverage, 404 outside. New builds attach a generation-specific
+  coverage polygon. Older archives without one use the archive bounds.
 - `Cache-Control: public, max-age=86400, stale-while-revalidate=604800`; `ETag` derived
   from the generation + tile id.
 
@@ -378,3 +379,7 @@ docker/                Dockerfile (serve), Dockerfile.worker
   separately, and the gateway image carries no dataset build tools.
 - Key exports contain metadata only. Imports support CSV and JSON preview, then create a
   complete batch of fresh credentials in a single SQLite transaction.
+- Coverage polygons are split at the antimeridian before DEM selection. Terrain is cut into
+  XYZ-aligned pieces with transparent pixels outside the cutline. Overviews combine those
+  pieces without averaging Terrain-RGB channels. TileJSON provides the enclosing `bounds`,
+  a center inside coverage and a `coverage` GeoJSON geometry for exact disjoint extents.

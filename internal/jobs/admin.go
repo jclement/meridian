@@ -127,23 +127,26 @@ func (a admin) estimate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var download int64
-	var cells float64
 	for _, region := range regions {
 		length, err := a.index.Size(r.Context(), region)
 		if err != nil {
 			httpx.Unavailable(w, "An extract download size is temporarily unavailable.")
 			return
 		}
-		bounds, err := region.Bounds()
-		if err != nil {
-			reply(w, 500, nil, err)
-			return
-		}
 		download += length
-		cells += (bounds[2] - bounds[0] + 1) * (bounds[3] - bounds[1] + 1)
 	}
-	// These are order-of-magnitude estimates based on compressed PBFs and one-degree DEM cells.
-	elevation := int64(cells) * 8 << 20
+	coverage, err := geofabrik.Coverage(regions)
+	if err != nil {
+		reply(w, 500, nil, err)
+		return
+	}
+	cells, err := geofabrik.FetchDEMCells(r.Context(), coverage)
+	if err != nil {
+		httpx.Unavailable(w, "The elevation catalog is temporarily unavailable.")
+		return
+	}
+	// Download and scratch estimates use the same cells the worker will build.
+	elevation := int64(len(cells)) * 8 << 20
 	httpx.JSON(w, 200, map[string]int64{"download_bytes": download + elevation/2, "osm_bytes": download,
 		"disk_bytes": download*3 + elevation, "ram_bytes": max(2<<30, download*2)})
 }

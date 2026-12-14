@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/jclement/mapsrv/internal/geo"
+	"github.com/jclement/mapsrv/internal/geofabrik"
 )
 
 const (
@@ -58,13 +59,13 @@ func (r *run) demMosaic(ctx context.Context) (string, error) {
 }
 
 func (r *run) hgtCell(ctx context.Context, cell demCell, vrt, output string) error {
-	base := hgtName(cell.lat, cell.lon)
+	base := hgtName(cell.Lat, cell.Lon)
 	tiff := filepath.Join(r.stage, "hgt-warp.tif")
 	raw := filepath.Join(r.stage, base+".hgt")
 	defer os.Remove(tiff)
 	defer os.Remove(raw)
 	pad := .5 / 3600
-	bounds := []string{decimal(float64(cell.lon) - pad), decimal(float64(cell.lat) - pad), decimal(float64(cell.lon+1) + pad), decimal(float64(cell.lat+1) + pad)}
+	bounds := []string{decimal(float64(cell.Lon) - pad), decimal(float64(cell.Lat) - pad), decimal(float64(cell.Lon+1) + pad), decimal(float64(cell.Lat+1) + pad)}
 	args := append([]string{"-overwrite", "-t_srs", "EPSG:4326", "-ot", "Int16", "-r", "bilinear", "-dstnodata", "-32768", "-te"}, bounds...)
 	args = append(args, "-ts", "3601", "3601", vrt, tiff)
 	if err := r.command(ctx, "gdalwarp", args...); err != nil {
@@ -120,45 +121,10 @@ func gzipHGT(source, target string) error {
 	return output.Close()
 }
 
-func (r *run) terrain(ctx context.Context, vrt, output string) error {
-	clipped := filepath.Join(r.stage, "terrain-meters.tif")
-	rgb := filepath.Join(r.stage, "terrain-rgb.tif")
-	xyz := filepath.Join(r.stage, "xyz")
-	b := r.bounds
-	args := []string{"-overwrite", "-t_srs", "EPSG:4326", "-te", decimal(b[0]), decimal(max(b[1], -85.051128)), decimal(b[2]), decimal(min(b[3], 85.051128)),
-		"-tr", "0.000833333333", "0.000833333333", "-ot", "Float32", "-r", "bilinear", "-dstnodata", "-32768",
-		"-co", "COMPRESS=DEFLATE", "-co", "BIGTIFF=IF_SAFER", vrt, clipped}
-	if err := r.command(ctx, "gdalwarp", args...); err != nil {
-		return err
-	}
-	if err := r.terrainRGB(ctx, clipped, rgb); err != nil {
-		return err
-	}
-	// Lossless encoding and nearest-neighbor tiling preserve carries between RGB channels.
-	if err := r.command(ctx, "gdal2tiles.py", "--profile=mercator", "--xyz", "--zoom=0-11", "--tilesize=512",
-		"--webviewer=none", "--resampling=near", "--tiledriver=WEBP", "--webp-lossless", "--exclude",
-		"--processes="+strconv.Itoa(r.config.WorkerThreads), rgb, xyz); err != nil {
-		return err
-	}
-	mbtiles := filepath.Join(r.stage, "terrain.mbtiles")
-	if err := r.packTerrain(ctx, xyz, mbtiles); err != nil {
-		return err
-	}
-	return r.command(ctx, "pmtiles", "convert", mbtiles, filepath.Join(output, "terrain.pmtiles"))
-}
-
-func (r *run) terrainRGB(ctx context.Context, input, output string) error {
-	encoded := "floor(clip((where(A==-32768,0,A)+10000)*10,0,16777215)+0.5)"
-	args := []string{"-A", input, "--type=Byte", "--hideNoData", "--NoDataValue=none", "--co=COMPRESS=DEFLATE", "--co=BIGTIFF=IF_SAFER",
-		"--calc=floor(" + encoded + "/65536)", "--calc=floor(" + encoded + "/256)%256", "--calc=" + encoded + "%256",
-		"--outfile=" + output, "--overwrite"}
-	return r.command(ctx, "gdal_calc.py", args...)
-}
-
 func decimal(value float64) string { return strconv.FormatFloat(value, 'f', 10, 64) }
 
-func hgtPoint(cell demCell, point geo.Point) int64 {
-	x := int(math.Round((point.Lon - float64(cell.lon)) * 3600))
-	y := int(math.Round((float64(cell.lat+1) - point.Lat) * 3600))
+func hgtPoint(cell geofabrik.DEMCell, point geo.Point) int64 {
+	x := int(math.Round((point.Lon - float64(cell.Lon)) * 3600))
+	y := int(math.Round((float64(cell.Lat+1) - point.Lat) * 3600))
 	return 2 * int64(y*hgtSide+x)
 }

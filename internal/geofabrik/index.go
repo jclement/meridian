@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jclement/mapsrv/internal/geo"
+	"github.com/peterstace/simplefeatures/geom"
 )
 
 const indexURL = "https://download.geofabrik.de/index-v1.json"
@@ -43,8 +43,6 @@ type Properties struct {
 	Parent string            `json:"parent"`
 	URLs   map[string]string `json:"urls"`
 }
-
-type Bounds [4]float64
 
 // New initializes an extract client with bounded header and index fetch times.
 func New(dir string) *Client {
@@ -176,82 +174,24 @@ func covered(parent string, selected map[string]bool, regions map[string]Region)
 	return false
 }
 
-// Bounds returns the bounding box of the selected polygon geometries.
-func (region Region) Bounds() (Bounds, error) {
-	polygons, err := region.polygons()
+// Coverage normalizes a region's polygons to the two sides of the antimeridian.
+func (region Region) Coverage() (geom.Geometry, error) {
+	shape, err := geo.SplitCoverage(region.Geometry)
 	if err != nil {
-		return Bounds{}, err
+		return shape, fmt.Errorf("coverage for %q: %w", region.Properties.ID, err)
 	}
-	bounds := Bounds{180, 90, -180, -90}
-	for _, polygon := range polygons {
-		for _, ring := range polygon {
-			for _, point := range ring {
-				if len(point) < 2 || !(geo.Point{Lon: point[0], Lat: point[1]}).Valid() {
-					continue
-				}
-				bounds[0], bounds[1] = math.Min(bounds[0], point[0]), math.Min(bounds[1], point[1])
-				bounds[2], bounds[3] = math.Max(bounds[2], point[0]), math.Max(bounds[3], point[1])
-			}
-		}
-	}
-	if bounds[0] >= bounds[2] || bounds[1] >= bounds[3] {
-		return bounds, fmt.Errorf("invalid coverage bounds for %q", region.Properties.ID)
-	}
-	return bounds, nil
+	return shape, nil
 }
 
-func (region Region) polygons() ([][][][]float64, error) {
-	var geometry struct {
-		Type        string
-		Coordinates json.RawMessage
-	}
-	if err := json.Unmarshal(region.Geometry, &geometry); err != nil {
-		return nil, err
-	}
-	if geometry.Type == "Polygon" {
-		var polygon [][][]float64
-		err := json.Unmarshal(geometry.Coordinates, &polygon)
-		return [][][][]float64{polygon}, err
-	}
-	var polygons [][][][]float64
-	err := json.Unmarshal(geometry.Coordinates, &polygons)
-	return polygons, err
-}
-
-// Contains reports whether point is inside any coverage polygon and outside its holes.
-func (region Region) Contains(point geo.Point) bool {
-	polygons, err := region.polygons()
-	if err != nil {
-		return false
-	}
-	for _, polygon := range polygons {
-		if len(polygon) == 0 || !insideRing(point, polygon[0]) {
-			continue
+// Coverage combines selected extract polygons, including any overlapping extracts.
+func Coverage(regions []Region) (geom.Geometry, error) {
+	var pieces []geom.Geometry
+	for _, region := range regions {
+		shape, err := region.Coverage()
+		if err != nil {
+			return geom.Geometry{}, err
 		}
-		inHole := false
-		for _, hole := range polygon[1:] {
-			if insideRing(point, hole) {
-				inHole = true
-				break
-			}
-		}
-		if !inHole {
-			return true
-		}
+		pieces = append(pieces, shape.Dump()...)
 	}
-	return false
-}
-
-func insideRing(p geo.Point, ring [][]float64) bool {
-	inside := false
-	for i, a := range ring {
-		b := ring[(i+len(ring)-1)%len(ring)]
-		if len(a) < 2 || len(b) < 2 || (a[1] > p.Lat) == (b[1] > p.Lat) {
-			continue
-		}
-		if p.Lon < (b[0]-a[0])*(p.Lat-a[1])/(b[1]-a[1])+a[0] {
-			inside = !inside
-		}
-	}
-	return inside
+	return geom.UnaryUnion(geom.NewGeometryCollection(pieces).AsGeometry())
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jclement/mapsrv/internal/geo"
 	"github.com/jclement/mapsrv/internal/tiles"
+	"github.com/peterstace/simplefeatures/geom"
 	"github.com/protomaps/go-pmtiles/pmtiles"
 	"google.golang.org/protobuf/encoding/protowire"
 )
@@ -42,14 +43,13 @@ func (r *run) basemap(ctx context.Context, step func(string) error) (string, err
 	if archive.Header.TileType != pmtiles.Mvt || archive.Header.MaxZoom > 14 {
 		return "", fmt.Errorf("basemap archive has an unexpected tile type or zoom")
 	}
-	bounds := archive.Bounds()
-	if bounds[0] > r.bounds[2] || bounds[2] < r.bounds[0] || bounds[1] > r.bounds[3] || bounds[3] < r.bounds[1] {
+	if !geom.Intersects(r.coverage, geo.Rectangle(archive.Bounds()).AsGeometry()) {
 		return "", fmt.Errorf("basemap archive does not intersect requested coverage")
 	}
 	if err := validateVectorTile(archive); err != nil {
 		return "", err
 	}
-	return output, nil
+	return output, r.writeCoverage(output)
 }
 
 func validateVectorTile(archive *tiles.Archive) error {

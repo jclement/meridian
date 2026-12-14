@@ -52,7 +52,9 @@ Building your own style: use the TileJSON source
 
 Raw tiles: `GET /tiles/basemap/{z}/{x}/{y}.mvt` (also `.pbf`, z0–14), and
 `GET /tiles/terrain/{z}/{x}/{y}.png` or `.webp` (use the TileJSON template, z0–11).
-Empty tiles inside archive bounds return 204. Cloudflare copies cached by URL can survive a
+Empty tiles intersecting coverage return 204. New builds return 404 for tiles outside the
+coverage polygons and expose the polygons as `coverage` in TileJSON. The standard `bounds`
+field encloses all pieces. Older archives without polygons use archive bounds. Cloudflare copies cached by URL can survive a
 key revocation until their cache lifetime expires.
 
 ## Route (turn-by-turn)
@@ -90,6 +92,9 @@ POST {{BASE_URL}}/elevation/v1/profile   {"points":[[lon,lat],…]} | {"polyline
 GET  {{BASE_URL}}/api/v1/lookup?locations=51.05,-114.07|51.18,-115.57   (Open-Elevation compatible)
 POST {{BASE_URL}}/api/v1/lookup       {"locations":[{"latitude":51.05,"longitude":-114.07}]}
 ```
+
+Point requests without a sample return 404 with error code `no_elevation`. Profile samples
+without an elevation have `elevation_m: null`.
 
 Data is 90 m resolution: fine for profiles, grades and hillshade, not for survey-grade work.
 

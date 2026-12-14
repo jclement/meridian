@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jclement/mapsrv/internal/geo"
 	"github.com/jclement/mapsrv/internal/jobs"
 )
 
@@ -76,6 +77,13 @@ func (p Publisher) Publish(ctx context.Context, dataset, staged string, g jobs.G
 		return err
 	}
 	if err := os.Rename(staged, filepath.Join(dir, target)); err != nil {
+		return err
+	}
+	if _, err := os.Stat(staged + geo.CoverageSuffix); err == nil {
+		if err := os.Rename(staged+geo.CoverageSuffix, filepath.Join(dir, target)+geo.CoverageSuffix); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
 		return err
 	}
 	if err := p.activate(dataset, g.ID, dir, target); err != nil {
@@ -165,6 +173,9 @@ func (p Publisher) prune(ctx context.Context, dataset string) error {
 	for _, id := range obsolete {
 		dir, target := p.location(dataset, id)
 		if err := os.RemoveAll(filepath.Join(dir, target)); err != nil {
+			return err
+		}
+		if err := os.Remove(filepath.Join(dir, target) + geo.CoverageSuffix); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		if err := p.Store.ForgetGeneration(ctx, dataset, id); err != nil {
