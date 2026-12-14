@@ -1,0 +1,21 @@
+# Verify the same repository gate on CI with a resource-capped runner.
+name: Check
+on: [push, pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: jdx/mise-action@v3
+      - name: Install CI heavy launcher
+        run: |
+          mkdir -p "$RUNNER_TEMP/mapsrv-tools"
+          cat > "$RUNNER_TEMP/mapsrv-tools/heavy" <<'SCRIPT'
+          #!/bin/sh
+          export GOMAXPROCS=2 GOFLAGS=-p=2
+          exec nice -n 10 "$@"
+          SCRIPT
+          chmod +x "$RUNNER_TEMP/mapsrv-tools/heavy"
+          echo "$RUNNER_TEMP/mapsrv-tools" >> "$GITHUB_PATH"
+      - run: mise run setup
+      - run: mise run check

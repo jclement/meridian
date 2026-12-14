@@ -1,0 +1,103 @@
+[tools]
+go = "1.27.5"
+node = "26.14.0"
+
+[env]
+_.file = ".env"
+
+[tasks.setup]
+description = "Download Go dependencies"
+run = "go mod download"
+
+[tasks.build]
+description = "Build the static mapsrv binary"
+run = "CGO_ENABLED=0 heavy scripts/build"
+
+[tasks.dev]
+description = "Build and run the local gateway"
+depends = ["build"]
+run = "MAPSRV_DATA_DIR=${MAPSRV_DATA_DIR:-./data} ./bin/mapsrv serve"
+
+[tasks.test]
+description = "Run Go tests with race detection"
+run = "CGO_ENABLED=1 heavy go test -race ./..."
+
+[tasks.lint]
+description = "Check Go formatting and run go vet"
+run = "scripts/lint"
+
+[tasks.fmt]
+description = "Format Go code"
+run = "gofmt -w cmd internal docs.go"
+
+[tasks.check]
+description = "Lint, test, and build"
+run = ["mise run lint", "mise run test", "mise run build"]
+
+[tasks."docker:build"]
+description = "Build the gateway and worker images locally"
+run = "heavy docker compose --env-file deploy/.env.sample -f deploy/docker-compose.yml build"
+
+[tasks.snapshot]
+description = "Build a versioned binary in dist"
+run = "CGO_ENABLED=0 heavy scripts/build dist/mapsrv"
+
+[tasks."dev:reset"]
+description = "Remove local build artifacts and local data"
+run = "scripts/reset"
+
+[tasks."test:e2e"]
+description = "Build and test a tiny extract in Docker"
+run = "heavy scripts/e2e"
+
+[tasks.release]
+description = "Interactive release: bump version, tag, and push"
+run = """
+#!/bin/bash
+set -e
+
+CURRENT_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.0.0")
+echo "Current version: $CURRENT_TAG"
+
+VERSION_NUM=${CURRENT_TAG#v}
+IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION_NUM"
+
+NEXT_PATCH="v$MAJOR.$MINOR.$((PATCH + 1))"
+NEXT_MINOR="v$MAJOR.$((MINOR + 1)).0"
+NEXT_MAJOR="v$((MAJOR + 1)).0.0"
+
+echo ""
+echo "Select release type:"
+echo "  1) patch  → $NEXT_PATCH"
+echo "  2) minor  → $NEXT_MINOR"
+echo "  3) major  → $NEXT_MAJOR"
+echo "  q) quit"
+echo ""
+read -p "Choice [1]: " CHOICE
+CHOICE=${CHOICE:-1}
+
+case $CHOICE in
+    1) NEW_VERSION=$NEXT_PATCH ;;
+    2) NEW_VERSION=$NEXT_MINOR ;;
+    3) NEW_VERSION=$NEXT_MAJOR ;;
+    q|Q) echo "Cancelled."; exit 0 ;;
+    *) echo "Invalid choice"; exit 1 ;;
+esac
+
+echo ""
+echo "Creating release: $NEW_VERSION"
+git tag -a "$NEW_VERSION" -m "Release $NEW_VERSION"
+echo "Created tag: $NEW_VERSION"
+
+read -p "Push tag to origin? [Y/n]: " CONFIRM
+CONFIRM=${CONFIRM:-Y}
+if [[ ! $CONFIRM =~ ^[Yy]$ ]]; then
+    git tag -d "$NEW_VERSION" >/dev/null 2>&1
+    echo "Cancelled. Tag removed."
+    exit 0
+fi
+
+git push origin "$NEW_VERSION"
+echo "Tag pushed! GitHub Actions will build and release."
+"""
+

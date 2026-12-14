@@ -1,0 +1,9 @@
+#!/bin/sh
+# Keep gofmt local and compile only with heavy's resource limits.
+set -eu
+files=$(gofmt -l cmd internal docs.go)
+if [ -n "$files" ]; then
+  printf 'Run mise run fmt to format:\n%s\n' "$files"
+  exit 1
+fi
+exec heavy go vet ./...

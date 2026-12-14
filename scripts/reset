@@ -1,0 +1,6 @@
+#!/bin/sh
+# This task only resets the repo-local development directory.
+set -eu
+printf 'Delete ./data, ./bin and ./dist? [y/N] '
+read -r answer
+case "$answer" in y|Y) rm -rf ./data ./bin ./dist ;; esac

@@ -1,0 +1,9 @@
+#!/bin/sh
+# Stamp the gateway version into all local binary builds.
+set -eu
+version=${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}
+commit=${COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo unknown)}
+build_date=${BUILD_DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
+output=${1:-bin/mapsrv}
+mkdir -p "$(dirname "$output")"
+exec go build -trimpath -ldflags "-s -w -X main.version=$version -X main.commit=$commit -X main.buildDate=$build_date" -o "$output" ./cmd/mapsrv
