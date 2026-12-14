@@ -6,3 +6,6 @@ web/admin/dist/
 .env
 mise.local.toml
 *.log
+/internal/server/static/admin/
+/web/admin/playwright-report/
+/web/admin/test-results/

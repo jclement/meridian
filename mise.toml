@@ -7,10 +7,11 @@ _.file = ".env"
 
 [tasks.setup]
 description = "Download Go dependencies"
-run = "go mod download"
+run = ["go mod download", "npm --prefix web/admin ci"]
 
 [tasks.build]
 description = "Build the static mapsrv binary"
+depends = ["web:build"]
 run = "CGO_ENABLED=0 heavy scripts/build"
 
 [tasks.dev]
@@ -32,14 +33,15 @@ run = "gofmt -w cmd internal assets docs.go"
 
 [tasks.check]
 description = "Lint, test, and build"
-run = ["mise run lint", "mise run test", "mise run build"]
+run = ["mise run lint", "mise run test", "mise run web:check", "mise run build"]
 
 [tasks."docker:build"]
 description = "Build the gateway and worker images locally"
-run = "heavy docker compose --env-file deploy/.env.sample -f deploy/docker-compose.yml build"
+run = "heavy docker compose --parallel 1 --env-file deploy/.env.sample -f deploy/docker-compose.yml build"
 
 [tasks.snapshot]
 description = "Build a versioned binary in dist"
+depends = ["web:build"]
 run = "CGO_ENABLED=0 heavy scripts/build dist/mapsrv"
 
 [tasks."dev:reset"]
@@ -49,6 +51,22 @@ run = "scripts/reset"
 [tasks."test:e2e"]
 description = "Build and test a tiny extract in Docker"
 run = "heavy scripts/e2e"
+
+[tasks."web:build"]
+description = "Bundle the admin interface for Go embedding"
+dir = "web/admin"
+run = "heavy npm run build"
+
+[tasks."web:check"]
+description = "Typecheck and test the admin interface"
+dir = "web/admin"
+run = ["heavy npm run typecheck", "heavy npm test"]
+
+[tasks."web:e2e"]
+description = "Smoke-test the embedded admin interface in Chromium"
+dir = "web/admin"
+depends = ["build"]
+run = "heavy npx playwright test"
 
 [tasks.release]
 description = "Interactive release: bump version, tag, and push"

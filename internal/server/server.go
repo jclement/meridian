@@ -24,8 +24,11 @@ import (
 func New(cfg config.Config, version string, admin *auth.Admin, access *auth.Access, datasets *tiles.Tiles, usage *stats.Aggregator, catalog jobs.Store) http.Handler {
 	mux := http.NewServeMux()
 	routingClient := routing.New(cfg.ValhallaURL)
+	registerUI(mux)
 	if admin != nil {
 		admin.Register(mux)
+		mux.HandleFunc("GET /admin/api/system", admin.Require(systemStatus(cfg, version, routingClient)))
+
 		if catalog.DB != nil {
 			jobs.Register(mux, admin.Require, catalog, cfg.DataDir)
 		}
@@ -73,6 +76,13 @@ func New(cfg config.Config, version string, admin *auth.Admin, access *auth.Acce
 		_, _ = w.Write([]byte(strings.ReplaceAll(mapsrv.AgentsGuide, "{{BASE_URL}}", cfg.PublicURL.String())))
 	})
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		if access != nil {
+			policy, err := access.Store.Policy(r.Context())
+			if err == nil && policy.Groups["tiles"] == "public" {
+				serveUI(w, r)
+				return
+			}
+		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte("mapsrv — vector tiles, routing and elevation. See /AGENTS.md.\n"))
 	})

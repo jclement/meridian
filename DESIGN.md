@@ -358,3 +358,6 @@ docker/                Dockerfile (serve), Dockerfile.worker
 - Routing limits apply when the next routing generation is built. The effective limit
   for any costing mode remains bounded by Valhalla's own defaults. Estimates in the
   coverage picker are derived from source sizes and selection extent.
+- The embedded React console uses session-authenticated same-origin map endpoints, so private
+  datasets can be previewed without provisioning an API key. The public map is shown only
+  when the tiles group is public. Coverage remains selectable by keyboard alongside MapLibre.

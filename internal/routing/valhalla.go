@@ -115,20 +115,34 @@ func (c *Client) native(w http.ResponseWriter, r *http.Request) {
 	c.proxy.ServeHTTP(w, r)
 }
 
-// Healthy reports whether the private service is reachable and answers status.
-func (c *Client) Healthy(ctx context.Context) bool {
+type Status struct {
+	Reachable bool   `json:"reachable"`
+	Version   string `json:"version,omitempty"`
+}
+
+// Healthy reports whether the private service answers its status endpoint.
+func (c *Client) Healthy(ctx context.Context) bool { return c.Status(ctx).Reachable }
+
+// Status requests Valhalla's service status with a short independent timeout.
+func (c *Client) Status(ctx context.Context) Status {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "GET", c.upstream.JoinPath("status").String(), nil)
 	if err != nil {
-		return false
+		return Status{}
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return false
+		return Status{}
 	}
-	res.Body.Close()
-	return res.StatusCode == 200
+	defer res.Body.Close()
+	var status Status
+	status.Reachable = res.StatusCode == 200
+	if status.Reachable {
+		_ = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&status)
+		status.Reachable = true
+	}
+	return status
 }
 
 // Post sends an internal JSON action to Valhalla. The caller closes the response body.

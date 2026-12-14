@@ -8,6 +8,7 @@ import (
 
 	"github.com/jclement/mapsrv/internal/db"
 	"github.com/jclement/mapsrv/internal/jobs"
+	"github.com/jclement/mapsrv/internal/tiles"
 )
 
 func TestPublishRollbackAndRecovery(t *testing.T) {
@@ -51,4 +52,15 @@ func TestPublishRollbackAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("three")
+}
+
+func TestBasemapFixtureDecodes(t *testing.T) {
+	archive, err := tiles.Open("../tiles/testdata/basemap.pmtiles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	if err := validateVectorTile(archive); err != nil {
+		t.Fatal(err)
+	}
 }
