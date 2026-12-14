@@ -1,0 +1,240 @@
+// The gateway enforces per-key permissions, browser origin restrictions and rate limits here.
+package auth
+
+import (
+	"context"
+	"database/sql"
+	"log/slog"
+	"math"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jclement/mapsrv/internal/httpx"
+)
+
+type bucket struct {
+	tokens float64
+	last   time.Time
+}
+
+type limiter struct {
+	mu        sync.Mutex
+	buckets   map[string]bucket
+	nextPrune time.Time
+}
+
+func (l *limiter) take(id string, rate int, now time.Time) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.buckets == nil {
+		l.buckets = make(map[string]bucket)
+	}
+	if !now.Before(l.nextPrune) {
+		for key, item := range l.buckets {
+			if now.Sub(item.last) > 2*time.Minute {
+				delete(l.buckets, key)
+			}
+		}
+		l.nextPrune = now.Add(time.Minute)
+	}
+	item, found := l.buckets[id]
+	if !found {
+		item.tokens = float64(rate)
+	}
+	item.tokens = math.Min(float64(rate), item.tokens+now.Sub(item.last).Seconds()*float64(rate)/60)
+	item.last = now
+	retry := 0
+	if item.tokens >= 1 {
+		item.tokens--
+	} else {
+		retry = int(math.Ceil((1 - item.tokens) * 60 / float64(rate)))
+	}
+	l.buckets[id] = item
+	return retry
+}
+
+type accessContext struct{}
+type Identity struct {
+	KeyID int64
+	Group string
+}
+
+// IdentityFrom reports the authenticated key ID, or zero for public requests.
+func IdentityFrom(r *http.Request) Identity {
+	value, _ := r.Context().Value(accessContext{}).(Identity)
+	return value
+}
+
+type Access struct {
+	Store           Store
+	TrustCloudflare bool
+	limits          limiter
+	used            sync.Map
+}
+
+// ClientIP returns the peer IP or a trusted Cloudflare address.
+func ClientIP(r *http.Request, trustCloudflare bool) string {
+	if trustCloudflare {
+		if address := net.ParseIP(r.Header.Get("CF-Connecting-IP")); address != nil {
+			return address.String()
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// Token finds a key in query, Bearer authorization or X-API-Key order.
+func Token(r *http.Request) string {
+	if key := r.URL.Query().Get("key"); key != "" {
+		return key
+	}
+	if scheme, key, ok := strings.Cut(r.Header.Get("Authorization"), " "); ok && strings.EqualFold(scheme, "Bearer") {
+		return strings.TrimSpace(key)
+	}
+	return r.Header.Get("X-API-Key")
+}
+
+func originOf(value string) string {
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") {
+		return ""
+	}
+	return strings.ToLower(parsed.Scheme + "://" + parsed.Host)
+}
+
+func browserOrigin(r *http.Request) string {
+	if value := r.Header.Get("Origin"); value != "" {
+		return originOf(value)
+	}
+	return originOf(r.Referer())
+}
+
+func originAllowed(origin string, allowed []string) bool {
+	if len(allowed) == 0 {
+		return true
+	}
+	if origin == "" {
+		return false
+	}
+	parsed, _ := url.Parse(origin)
+	for _, rule := range allowed {
+		rule = strings.ToLower(rule)
+		if strings.HasPrefix(rule, "*.") {
+			if strings.HasSuffix(parsed.Hostname(), rule[1:]) {
+				return true
+			}
+		} else if origin == rule {
+			return true
+		}
+	}
+	return false
+}
+
+// Guard wraps a public endpoint group with auth and CORS policy.
+func (a *Access) Guard(group string, next http.Handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Vary", "Origin")
+		w.Header().Add("Vary", "Authorization")
+		w.Header().Add("Vary", "X-API-Key")
+		policy, err := a.Store.Policy(r.Context())
+		if err != nil {
+			storageError(w, err)
+			return
+		}
+		if origin := r.Header.Get("Origin"); origin != "" {
+			if parsed := originOf(origin); parsed != "" && originAllowed(parsed, policy.Origins) {
+				w.Header().Set("Access-Control-Allow-Origin", parsed)
+				w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key")
+				w.Header().Set("Access-Control-Expose-Headers", "ETag, Retry-After")
+			} else {
+				httpx.Error(w, 403, "forbidden", "This browser origin is not allowed.")
+				return
+			}
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(204)
+			return
+		}
+		a.authorize(w, r, group, policy, next)
+	}
+}
+
+func (a *Access) authorize(w http.ResponseWriter, r *http.Request, group string, policy Policy, next http.Handler) {
+	now := time.Now()
+	rate, id := policy.PublicRate, "ip:"+ClientIP(r, a.TrustCloudflare)
+	var key Key
+	if token := Token(r); token != "" {
+		var err error
+		key, err = a.Store.Key(r.Context(), token)
+		switch {
+		case MissingKey(err), err == nil && (!*key.Enabled || key.Expires != nil && *key.Expires <= now.Unix()):
+			httpx.Error(w, 401, "unauthorized", "Provide an enabled, unexpired API key.")
+			return
+		case err != nil:
+			storageError(w, err)
+			return
+		case !slices.Contains(key.Groups, group) || !originAllowed(browserOrigin(r), key.Origins):
+			httpx.Error(w, 403, "forbidden", "This key cannot access the group from this origin.")
+			return
+		}
+		rate, id = key.RateLimit, "key:"+strconv.FormatInt(key.ID, 10)
+	} else if policy.Groups[group] != "public" {
+		httpx.Error(w, 401, "unauthorized", "Provide an API key.")
+		return
+	}
+	if retry := a.limits.take(id, rate, now); retry != 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(retry))
+		httpx.Error(w, 429, "rate_limited", "The request rate exceeded this client's limit.")
+		return
+	}
+	if key.ID != 0 {
+		a.used.Store(key.ID, now.Unix())
+	}
+	next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), accessContext{}, Identity{KeyID: key.ID, Group: group})))
+}
+
+// FlushLastUsed periodically records last use without a write for every tile.
+func (a *Access) FlushLastUsed(ctx context.Context) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			a.flush()
+		case <-ctx.Done():
+			a.flush()
+			return
+		}
+	}
+}
+
+func (a *Access) flush() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a.used.Range(func(key, value any) bool {
+		_, err := a.Store.DB.ExecContext(ctx, "UPDATE api_keys SET last_used=? WHERE id=? AND (last_used IS NULL OR last_used<?)", value, key, value)
+		if err == nil {
+			a.used.CompareAndDelete(key, value)
+		} else {
+			slog.Warn("saving key usage", "error", err)
+		}
+		return ctx.Err() == nil
+	})
+}
+
+func storageError(w http.ResponseWriter, err error) {
+	if err != sql.ErrNoRows {
+		slog.Error("reading access settings", "error", err)
+	}
+	httpx.Error(w, 500, "internal_error", "Access settings could not be read.")
+}

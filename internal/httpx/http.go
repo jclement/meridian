@@ -3,6 +3,7 @@ package httpx
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 )
 
@@ -22,4 +23,15 @@ func Error(w http.ResponseWriter, status int, code, message string) {
 func Unavailable(w http.ResponseWriter, message string) {
 	w.Header().Set("Retry-After", "10")
 	Error(w, http.StatusServiceUnavailable, "unavailable", message)
+}
+
+// Decode reads one bounded JSON document into the given value.
+func Decode(w http.ResponseWriter, r *http.Request, value any) bool {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(value); err != nil || decoder.Decode(new(any)) != io.EOF {
+		Error(w, 400, "invalid_json", "Provide a valid JSON request body.")
+		return false
+	}
+	return true
 }

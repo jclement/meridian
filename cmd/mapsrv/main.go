@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"syscall"
 
+	"github.com/jclement/mapsrv/internal/auth"
 	"github.com/jclement/mapsrv/internal/config"
 	"github.com/jclement/mapsrv/internal/db"
 	"github.com/jclement/mapsrv/internal/server"
@@ -34,7 +35,7 @@ func root() *cobra.Command {
 	command.AddCommand(
 		&cobra.Command{Use: "serve", Short: "Run the HTTP gateway", Args: cobra.NoArgs, RunE: withDatabase(true, serve)},
 		&cobra.Command{Use: "worker", Short: "Run the dataset builder", Args: cobra.NoArgs, RunE: withDatabase(false, worker)},
-		&cobra.Command{Use: "admin", Short: "Manage the local mapsrv installation"},
+		adminCommand(),
 		&cobra.Command{Use: "version", Short: "Show build information", Args: cobra.NoArgs, Run: func(cmd *cobra.Command, _ []string) {
 			fmt.Fprintf(cmd.OutOrStdout(), "mapsrv %s %s %s/%s\n", label, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 		}},
@@ -62,7 +63,17 @@ func withDatabase(needsPassword bool, run func(*cobra.Command, config.Config, *s
 }
 
 func serve(cmd *cobra.Command, cfg config.Config, database *sql.DB) error {
-	return server.Run(cmd.Context(), cfg.Listen, server.New(cfg, version))
+	store := auth.Store{DB: database}
+	admin, err := auth.NewAdmin(cmd.Context(), store, cfg.AdminPassword, cfg.SessionSecret, cfg.PublicURL.String(), cfg.TrustCloudflare)
+	if err != nil {
+		return err
+	}
+	access := &auth.Access{Store: store, TrustCloudflare: cfg.TrustCloudflare}
+	ctx, cancel := context.WithCancel(cmd.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); access.FlushLastUsed(ctx) }()
+	defer func() { cancel(); <-done }()
+	return server.Run(ctx, cfg.Listen, server.New(cfg, version, admin, access))
 }
 
 func worker(cmd *cobra.Command, cfg config.Config, database *sql.DB) error {

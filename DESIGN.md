@@ -324,3 +324,14 @@ docker/                Dockerfile (serve), Dockerfile.worker
 - Single VM, single worker, one job at a time.
 - Edge-cached tiles survive key revocation until expiry (§6).
 - No OSM minutely diffs; freshness is rebuild-based (Geofabrik extracts update daily).
+
+## 14. Implementation decisions
+
+- SQLite uses WAL, an immediate startup migration transaction and one connection per process.
+  Key last-use timestamps are coalesced and flushed at most once per minute. A key-specific
+  origin list requires a matching browser Origin or Referer. The Access page's CORS list is a
+  separate global browser restriction. An empty list allows any browser origin with no
+  credentialed CORS.
+- Admin cookies are signed with the persisted secret and current password hash so a password
+  change invalidates prior sessions. Admin mutation requests with an Origin require the
+  configured public origin. CLI key creation prints plaintext once to stdout.

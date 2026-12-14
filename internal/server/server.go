@@ -9,13 +9,17 @@ import (
 	"time"
 
 	"github.com/jclement/mapsrv"
+	"github.com/jclement/mapsrv/internal/auth"
 	"github.com/jclement/mapsrv/internal/config"
 	"github.com/jclement/mapsrv/internal/httpx"
 )
 
 // New constructs the HTTP handler for a configured gateway.
-func New(cfg config.Config, version string) http.Handler {
+func New(cfg config.Config, version string, admin *auth.Admin, access *auth.Access) http.Handler {
 	mux := http.NewServeMux()
+	if admin != nil {
+		admin.Register(mux)
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok", "version": version})
 	})
