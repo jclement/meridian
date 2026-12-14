@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jclement/mapsrv/internal/config"
+	"github.com/jclement/mapsrv/internal/jobs"
 )
 
 func TestMetadata(t *testing.T) {
@@ -25,7 +26,7 @@ func TestMetadata(t *testing.T) {
 		{"/", "/AGENTS.md", 200},
 	} {
 		recorder := httptest.NewRecorder()
-		New(cfg, "test-version", nil, nil, nil, nil).ServeHTTP(recorder, httptest.NewRequest("GET", example.path, nil))
+		New(cfg, "test-version", nil, nil, nil, nil, jobs.Store{}).ServeHTTP(recorder, httptest.NewRequest("GET", example.path, nil))
 		if recorder.Code != example.status || !strings.Contains(recorder.Body.String(), example.contains) {
 			t.Errorf("%s returned %d %s", example.path, recorder.Code, recorder.Body.String())
 		}

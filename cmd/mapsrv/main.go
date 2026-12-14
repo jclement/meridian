@@ -12,8 +12,10 @@ import (
 	"syscall"
 
 	"github.com/jclement/mapsrv/internal/auth"
+	"github.com/jclement/mapsrv/internal/build"
 	"github.com/jclement/mapsrv/internal/config"
 	"github.com/jclement/mapsrv/internal/db"
+	"github.com/jclement/mapsrv/internal/jobs"
 	"github.com/jclement/mapsrv/internal/server"
 	"github.com/jclement/mapsrv/internal/stats"
 	"github.com/jclement/mapsrv/internal/tiles"
@@ -82,11 +84,11 @@ func serve(cmd *cobra.Command, cfg config.Config, database *sql.DB) error {
 	usageDone := make(chan struct{})
 	go func() { defer close(usageDone); usage.Run(usageCtx) }()
 	defer func() { stopUsage(); <-usageDone }()
-	return server.Run(ctx, cfg.Listen, server.New(cfg, version, admin, access, datasets, usage))
+	return server.Run(ctx, cfg.Listen, server.New(cfg, version, admin, access, datasets, usage, jobs.Store{DB: database}))
 }
 
 func worker(cmd *cobra.Command, cfg config.Config, database *sql.DB) error {
+	store := jobs.Store{DB: database}
 	slog.Info("worker initialized")
-	<-cmd.Context().Done()
-	return nil
+	return (jobs.Worker{Store: store, DataDir: cfg.DataDir, Builder: build.New(cfg, store)}).Run(cmd.Context())
 }

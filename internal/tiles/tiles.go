@@ -81,6 +81,15 @@ func (t *Tiles) refresh() {
 func (t *Tiles) reload(name string) {
 	dir := filepath.Join(t.path, name)
 	target, err := os.Readlink(filepath.Join(dir, "current"))
+	archiveFile := filepath.Join(dir, target)
+	if name == "terrain" && os.IsNotExist(err) {
+		dir = filepath.Join(t.path, "..", "elevation")
+		target, err = os.Readlink(filepath.Join(dir, "current"))
+		if err == nil && filepath.Base(target) == target {
+			archiveFile = filepath.Join(dir, target, "terrain.pmtiles")
+			target += ".pmtiles"
+		}
+	}
 	if os.IsNotExist(err) {
 		if existing, ok := t.current[name]; ok {
 			existing.archive.Close()
@@ -91,7 +100,7 @@ func (t *Tiles) reload(name string) {
 	if err != nil || target != filepath.Base(target) || filepath.Ext(target) != ".pmtiles" || target == t.current[name].name {
 		return
 	}
-	archive, err := Open(filepath.Join(dir, target))
+	archive, err := Open(archiveFile)
 	if err != nil {
 		slog.Warn("opening tile generation", "tileset", name, "error", err)
 		return

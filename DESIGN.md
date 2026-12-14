@@ -49,7 +49,7 @@ record why here.
 │                     (planetiler, osmium, valhalla_build_*, gdal)     │
 │                                                                      │
 │  valhalla        ── valhalla_service on /data/valhalla/current,      │
-│                     restarted by a tiny supervisor on generation flip│
+│                     restarted by a tiny supervisor on routing or HGT generation flip│
 └──────────────────────────────────────────────────────────────────────┘
                      shared volume: ./data  (bind mount)
 ```
@@ -82,13 +82,14 @@ data/
   tiles/
     basemap/<generation>.pmtiles
     basemap/current -> <generation>.pmtiles
-    terrain/<generation>.pmtiles
-    terrain/current -> …
   valhalla/
     <generation>/valhalla_tiles.tar (+ config)
     current -> <generation>
     GENERATION
-  elevation/hgt/…                 Skadi-layout HGT tiles for Valhalla (built from GLO-90)
+  elevation/
+    <generation>/terrain.pmtiles
+    <generation>/hgt/…            gzip-compressed Skadi HGT, resampled from GLO-90
+    current -> <generation>       one pointer activates both terrain and HGT
   assets/                         styles, glyph PBFs, sprites (seeded from the image)
 ```
 
@@ -111,7 +112,7 @@ back, exposed as an admin action), then delete older ones.
 |---|---|---|---|
 | `basemap` | coverage PBF | Planetiler, OpenMapTiles schema, z0–14 | `tiles/basemap/*.pmtiles` |
 | `routing` | coverage PBF + elevation HGT | `valhalla_build_config`, `valhalla_build_admins`, `valhalla_build_timezones`, `valhalla_build_tiles`, `valhalla_build_extract` | `valhalla/<gen>/` |
-| `elevation` | Copernicus GLO-90 tiles intersecting coverage bbox | GDAL → (a) 1201×1201 Skadi HGT for Valhalla, (b) Mapbox Terrain-RGB raster-DEM tiles z0–11 (512 px suggested) → PMTiles | `elevation/hgt/`, `tiles/terrain/*.pmtiles` |
+| `elevation` | Copernicus GLO-90 tiles intersecting coverage bbox | GDAL → (a) 3601×3601 gzip-compressed Skadi HGT for Valhalla, (b) Mapbox Terrain-RGB raster-DEM tiles z0–11 (512 px suggested) → PMTiles | `elevation/<gen>/{hgt/,terrain.pmtiles}` |
 
 Dependency: `routing` uses the current `elevation` output if present (grades and `/height`);
 building elevation first is the default order for a full refresh.
@@ -346,3 +347,14 @@ docker/                Dockerfile (serve), Dockerfile.worker
 - Rollup time buckets use UTC. Heat counts have a two-day hourly companion to support the
   dashboard's 24-hour window. Daily heat and origin-country rows default to 365 days, and
   hourly usage defaults to 90. Each flush commits both together and retries failed batches.
+- Valhalla requires 3601 samples per HGT side. Jeff approved interpolating GLO-90 to that
+  grid and compressing HGT with gzip. Terrain and HGT share one elevation generation
+  pointer so a publish or rollback exposes matching outputs. Terrain uses lossless WebP,
+  512 px cells and nearest-neighbor resampling after Terrain-RGB encoding.
+- A local filesystem worker lock prevents concurrent builders and makes crash recovery
+  safe. Validated artifacts are registered before the current symlink flips. Startup
+  reconciles the catalog against the symlink if a previous worker stopped mid-publish.
+  Scratch is removed on exit and the job log stays available for replay.
+- Routing limits apply when the next routing generation is built. The effective limit
+  for any costing mode remains bounded by Valhalla's own defaults. Estimates in the
+  coverage picker are derived from source sizes and selection extent.

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -30,6 +31,10 @@ func Load() (Config, error) {
 		WorkerJavaHeap: env("MAPSRV_WORKER_JAVA_XMX", "16g"),
 	}
 	var err error
+	cfg.DataDir, err = filepath.Abs(cfg.DataDir)
+	if err != nil {
+		return cfg, fmt.Errorf("MAPSRV_DATA_DIR: %w", err)
+	}
 	if cfg.PublicURL, err = parseURL("MAPSRV_PUBLIC_URL", "http://localhost:8080"); err != nil {
 		return cfg, err
 	}

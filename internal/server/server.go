@@ -13,6 +13,7 @@ import (
 	"github.com/jclement/mapsrv/internal/config"
 	"github.com/jclement/mapsrv/internal/elevation"
 	"github.com/jclement/mapsrv/internal/httpx"
+	"github.com/jclement/mapsrv/internal/jobs"
 	"github.com/jclement/mapsrv/internal/routing"
 	"github.com/jclement/mapsrv/internal/stats"
 	"github.com/jclement/mapsrv/internal/styles"
@@ -20,11 +21,14 @@ import (
 )
 
 // New constructs the HTTP handler for a configured gateway.
-func New(cfg config.Config, version string, admin *auth.Admin, access *auth.Access, datasets *tiles.Tiles, usage *stats.Aggregator) http.Handler {
+func New(cfg config.Config, version string, admin *auth.Admin, access *auth.Access, datasets *tiles.Tiles, usage *stats.Aggregator, catalog jobs.Store) http.Handler {
 	mux := http.NewServeMux()
 	routingClient := routing.New(cfg.ValhallaURL)
 	if admin != nil {
 		admin.Register(mux)
+		if catalog.DB != nil {
+			jobs.Register(mux, admin.Require, catalog, cfg.DataDir)
+		}
 		if usage != nil {
 			usage.Register(mux, admin.Require)
 		}
