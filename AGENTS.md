@@ -76,7 +76,8 @@ curl -s "{{BASE_URL}}/valhalla/route" -H "Authorization: Bearer $KEY" -d '{
 - Response: `trip.legs[].maneuvers[]` (instructions, `verbal_*` strings for voice) and
   `trip.legs[].shape` (**polyline, precision 6**).
 - Other actions: `optimized_route`, `sources_to_targets` (matrix), `isochrone`,
-  `trace_route` / `trace_attributes` (map-matching GPS traces), `locate`, `height`, `status`, `expansion`.
+  `trace_route` / `trace_attributes` (map-matching GPS traces), `locate`, `height`, `status`. Matrices allow up to 400 source/target pairs and may have
+  lower costing-specific limits. The public status response is non-verbose.
   Docs: <https://valhalla.github.io/valhalla/api/>.
 
 OSRM-compatible (for OSRM clients and navigation SDKs that speak OSRM):

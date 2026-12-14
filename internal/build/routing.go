@@ -81,8 +81,12 @@ func (r *run) writeRoutingConfig(config map[string]any, dir, file, listen string
 			if value, found := mode["max_distance"].(float64); found {
 				mode["max_distance"] = min(value, float64(r.limits.Distance))
 			}
+			if value, found := mode["max_matrix_location_pairs"].(float64); found {
+				mode["max_matrix_location_pairs"] = min(value, float64(routing.MaxMatrixPairs))
+			}
 		}
 	}
+	object(units, "status")["allow_verbose"] = false
 	isochrone := object(units, "isochrone")
 	isochrone["max_contours"] = r.limits.Contours
 	isochrone["max_time_contour"] = r.limits.Minutes

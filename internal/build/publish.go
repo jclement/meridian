@@ -3,6 +3,7 @@ package build
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -34,32 +35,37 @@ func (p Publisher) location(dataset, id string) (dir, target string) {
 // Recover brings SQLite and the routing restart marker in line with published pointers.
 func (p Publisher) Recover(ctx context.Context) error {
 	for _, dataset := range []string{"basemap", "routing", "elevation"} {
-		dir, _ := p.location(dataset, "")
-		target, err := os.Readlink(filepath.Join(dir, "current"))
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
+		if err := p.reconcile(ctx, dataset); err != nil {
 			return err
 		}
-		if filepath.Base(target) != target {
-			return fmt.Errorf("invalid %s generation pointer", dataset)
-		}
-		if _, err := os.Stat(filepath.Join(dir, target)); err != nil {
-			return err
-		}
-		id := target
-		if dataset == "basemap" {
-			id = strings.TrimSuffix(id, ".pmtiles")
-		}
-		if err := p.Store.Activate(ctx, dataset, id); err != nil {
-			return err
-		}
-		if dataset == "routing" {
-			if err := writeMarker(dir, id); err != nil {
-				return err
-			}
-		}
+	}
+	return nil
+}
+
+func (p Publisher) reconcile(ctx context.Context, dataset string) error {
+	dir, _ := p.location(dataset, "")
+	target, err := os.Readlink(filepath.Join(dir, "current"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if filepath.Base(target) != target || target == "." || target == ".." {
+		return fmt.Errorf("invalid %s generation pointer", dataset)
+	}
+	if _, err := os.Stat(filepath.Join(dir, target)); err != nil {
+		return err
+	}
+	id := target
+	if dataset == "basemap" {
+		id = strings.TrimSuffix(id, ".pmtiles")
+	}
+	if err := p.Store.Activate(ctx, dataset, id); err != nil {
+		return err
+	}
+	if dataset == "routing" {
+		return writeMarker(dir, id)
 	}
 	return nil
 }
@@ -86,7 +92,10 @@ func (p Publisher) Publish(ctx context.Context, dataset, staged string, g jobs.G
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if err := p.activate(dataset, g.ID, dir, target); err != nil {
+	if err := syncDirectory(dir); err != nil {
+		return err
+	}
+	if err := p.activate(dataset, dir, target); err != nil {
 		return err
 	}
 	if err := p.prune(ctx, dataset); err != nil {
@@ -112,21 +121,37 @@ func (p Publisher) Rollback(ctx context.Context, dataset string) (string, error)
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	return id, p.activate(dataset, id, dir, target)
+	return id, p.activate(dataset, dir, target)
 }
 
-func (p Publisher) activate(dataset, id, dir, target string) error {
+func (p Publisher) activate(dataset, dir, target string) error {
 	if err := flip(dir, target); err != nil {
 		return err
 	}
-	// Once the pointer moves, finish the catalog write even if a shutdown is requested.
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	// Once the link has moved, retry from the filesystem pointer even during shutdown.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := p.Store.Activate(ctx, dataset, id); err != nil {
+	for {
+		err := p.reconcile(ctx, dataset)
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("reconciling published %s generation: %w", dataset, errors.Join(err, ctx.Err()))
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+func syncDirectory(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
 		return err
 	}
-	if dataset == "routing" {
-		return writeMarker(dir, id)
+	defer dir.Close()
+	if err := dir.Sync(); err != nil {
+		return fmt.Errorf("syncing directory %s: %w", path, err)
 	}
 	return nil
 }
@@ -141,13 +166,16 @@ func flip(dir, target string) error {
 	if err := os.Symlink(target, link); err != nil {
 		return err
 	}
-	return os.Rename(link, filepath.Join(dir, "current"))
+	if err := os.Rename(link, filepath.Join(dir, "current")); err != nil {
+		return err
+	}
+	return syncDirectory(dir)
 }
 
 func writeMarker(dir, id string) error {
 	path := filepath.Join(dir, "GENERATION")
 	if value, err := os.ReadFile(path); err == nil && string(value) == id+"\n" {
-		return nil
+		return syncDirectory(dir)
 	}
 	file, err := os.CreateTemp(dir, ".generation-*")
 	if err != nil {
@@ -155,14 +183,21 @@ func writeMarker(dir, id string) error {
 	}
 	defer os.Remove(file.Name())
 	_, writeErr := file.WriteString(id + "\n")
+	syncErr := file.Sync()
 	closeErr := file.Close()
 	if writeErr != nil {
 		return writeErr
 	}
+	if syncErr != nil {
+		return syncErr
+	}
 	if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(file.Name(), path)
+	if err := os.Rename(file.Name(), path); err != nil {
+		return err
+	}
+	return syncDirectory(dir)
 }
 
 func (p Publisher) prune(ctx context.Context, dataset string) error {

@@ -53,6 +53,10 @@ func New(cfg config.Config, store jobs.Store) *Builder {
 
 // Build executes or rolls back a dataset. Every physical artifact is validated before publish.
 func (b *Builder) Build(ctx context.Context, job jobs.Job, dir string, log io.Writer, step func(string) error) (string, error) {
+	// A previous failed catalog write must be reconciled before any later build or rollback.
+	if err := b.Recover(ctx); err != nil {
+		return "", fmt.Errorf("reconciling dataset catalog: %w", err)
+	}
 	if job.Action == "rollback" {
 		if err := step("publish"); err != nil {
 			return "", err
@@ -143,10 +147,10 @@ func (b *Builder) sources(ctx context.Context, r *run) error {
 		total += size
 		r.downloadSizes = append(r.downloadSizes, size)
 	}
-	if err := requireSpace(r.config.DataDir, total*3+(256<<20)); err != nil {
+	if err := b.checkSourceSpace(ctx, r, total); err != nil {
 		return err
 	}
-	parts := []string{r.job.Dataset, r.elevationID}
+	parts := []string{"coverage-polygons-v2", r.job.Dataset, r.elevationID, r.coverage.AsText()}
 	for i, region := range r.regions {
 		_, _ = fmt.Fprintln(r.log, "Checking source", region.Properties.Name)
 		allowance := r.downloadSizes[i] + max(25<<20, r.downloadSizes[i]/20)
@@ -166,10 +170,42 @@ func (b *Builder) sources(ctx context.Context, r *run) error {
 	}
 	if r.job.Dataset == "routing" {
 		raw, _ := json.Marshal(r.limits)
-		parts = append(parts, string(raw))
+		parts = append(parts, "valhalla-matrix-limit-v2", string(raw))
 	}
 	r.signature = fingerprint(parts)
 	return nil
+}
+
+func (b *Builder) checkSourceSpace(ctx context.Context, r *run, input int64) error {
+	if r.job.Dataset != "routing" {
+		return requireSpace(r.config.DataDir, input*3+(256<<20))
+	}
+	catalog, err := b.Store.Dataset(ctx, "routing")
+	if err != nil {
+		return err
+	}
+	needed, retained := routingSpace(input, len(r.regions) > 1, catalog)
+	_, _ = fmt.Fprintf(r.log, "Routing disk budget: %.1f GiB total, including %.1f GiB in retained graphs\n",
+		float64(needed+retained)/(1<<30), float64(retained)/(1<<30))
+	// The existing generations already occupy disk. Compare remaining allocations to free space.
+	return requireSpace(r.config.DataDir, needed)
+}
+
+func routingSpace(input int64, merged bool, catalog jobs.Dataset) (needed, retained int64) {
+	// The loose graph and its archive coexist until validation. Use prior observed graph
+	// sizes as a floor, and estimate 2.5 times the compressed input for a new coverage area.
+	graph := input * 5 / 2
+	for _, generation := range []*jobs.Generation{catalog.Current, catalog.Previous} {
+		if generation != nil {
+			graph = max(graph, generation.Bytes)
+			retained += generation.Bytes
+		}
+	}
+	needed = 2*graph + input + (256 << 20)
+	if merged {
+		needed += input
+	}
+	return needed, retained
 }
 
 func fingerprint(parts []string) string {

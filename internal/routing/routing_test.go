@@ -54,3 +54,41 @@ func TestProxyStripsCredentialsAndPreservesError(t *testing.T) {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestNativeRoutingLimits(t *testing.T) {
+	calls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		body, _ := io.ReadAll(r.Body)
+		if r.URL.Path != "/status" || strings.Contains(r.URL.RawQuery, "verbose") || strings.Contains(string(body), "verbose") {
+			t.Errorf("unsanitized upstream request %s %s", r.URL, body)
+		}
+		if r.URL.Query().Get("id") != "keep" {
+			t.Error("lost nonverbose status argument")
+		}
+		w.WriteHeader(200)
+	}))
+	defer upstream.Close()
+	base, _ := url.Parse(upstream.URL)
+	mux := http.NewServeMux()
+	New(base).Register(mux, func(h http.HandlerFunc) http.HandlerFunc { return h })
+	for _, test := range []struct {
+		method, path, body string
+		want               int
+	}{
+		{"GET", "/valhalla/status?verbose=true&json=%7B%22verbose%22%3Atrue%7D&id=keep", "", 200},
+		{"POST", "/valhalla/status?id=keep", `{"verbose":true,"format":"json"}`, 200},
+		{"GET", "/valhalla/expansion", "", 404},
+		{"POST", "/valhalla/sources_to_targets", `{"sources":[` + strings.Repeat("{},", MaxMatrixPairs) + `{}],"targets":[{}]}`, 400},
+	} {
+		req := httptest.NewRequest(test.method, test.path, strings.NewReader(test.body))
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		if w.Code != test.want {
+			t.Errorf("%s %s: got %d want %d", test.method, test.path, w.Code, test.want)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("upstream calls = %d", calls)
+	}
+}

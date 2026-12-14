@@ -21,6 +21,7 @@ const (
 	MaxRouteMeters    = 5_000_000
 	MaxContours       = 4
 	MaxContourMinutes = 120
+	MaxMatrixPairs    = 400
 	maxRequestBytes   = 2 << 20
 )
 
@@ -32,7 +33,7 @@ type Client struct {
 
 var actions = map[string]bool{
 	"route": true, "optimized_route": true, "sources_to_targets": true, "isochrone": true,
-	"trace_route": true, "trace_attributes": true, "locate": true, "height": true, "status": true, "expansion": true,
+	"trace_route": true, "trace_attributes": true, "locate": true, "height": true, "status": true,
 }
 
 // New configures the private Valhalla client and streaming reverse proxy.
@@ -101,18 +102,82 @@ func (c *Client) native(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 404, "not_found", "Unsupported Valhalla action.")
 		return
 	}
-	// Valhalla receives exactly the request bytes that survived the size limit.
+	var body []byte
 	if r.Method == http.MethodPost {
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBytes))
+		var err error
+		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBytes))
 		if err != nil {
 			httpx.Error(w, 413, "request_too_large", "Valhalla request exceeds the body limit.")
 			return
 		}
+	}
+	switch r.PathValue("action") {
+	case "status":
+		var err error
+		body, err = publicStatus(r, body)
+		if err != nil {
+			httpx.Error(w, 400, "invalid_request", "Provide a valid Valhalla status request.")
+			return
+		}
+	case "sources_to_targets":
+		if matrixTooLarge(r, body) {
+			httpx.Error(w, 400, "matrix_limit", "The routing matrix is limited to 400 source/target pairs.")
+			return
+		}
+	}
+	if r.Method == http.MethodPost {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		r.ContentLength = int64(len(body))
 	}
 	recordNativeOrigin(r)
 	c.proxy.ServeHTTP(w, r)
+}
+
+// Valhalla accepts JSON from either the query string or request body.
+func publicStatus(r *http.Request, body []byte) ([]byte, error) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, err
+	}
+	query.Del("verbose")
+	if raw := query.Get("json"); raw != "" {
+		clean, err := stripVerbose([]byte(raw))
+		if err != nil {
+			return nil, err
+		}
+		query.Set("json", string(clean))
+	}
+	r.URL.RawQuery = query.Encode()
+	return stripVerbose(body)
+}
+
+func stripVerbose(body []byte) ([]byte, error) {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return body, nil
+	}
+	var options map[string]json.RawMessage
+	if err := json.Unmarshal(body, &options); err != nil {
+		return nil, err
+	}
+	if _, found := options["verbose"]; !found {
+		return body, nil
+	}
+	delete(options, "verbose")
+	return json.Marshal(options)
+}
+
+func matrixTooLarge(r *http.Request, body []byte) bool {
+	if len(bytes.TrimSpace(body)) == 0 {
+		body = []byte(r.URL.Query().Get("json"))
+	}
+	var input struct {
+		Sources []json.RawMessage `json:"sources"`
+		Targets []json.RawMessage `json:"targets"`
+	}
+	if json.Unmarshal(body, &input) != nil || len(input.Targets) == 0 {
+		return false
+	}
+	return len(input.Sources) > MaxMatrixPairs/len(input.Targets)
 }
 
 type Status struct {

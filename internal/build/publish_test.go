@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/jclement/mapsrv/internal/db"
 	"github.com/jclement/mapsrv/internal/jobs"
@@ -62,5 +63,61 @@ func TestBasemapFixtureDecodes(t *testing.T) {
 	defer archive.Close()
 	if err := validateVectorTile(archive); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPublishReconcilesAfterCatalogWriteFailure(t *testing.T) {
+	dir := t.TempDir()
+	database, err := db.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	publisher := Publisher{Dir: dir, Store: jobs.Store{DB: database}}
+	if _, err := database.Exec(`CREATE TRIGGER block_activation BEFORE UPDATE OF current_generation ON datasets
+		BEGIN SELECT RAISE(ABORT,'simulated catalog failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(dir, "validated.pmtiles")
+	if err := os.WriteFile(staged, []byte("data"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- publisher.Publish(t.Context(), "basemap", staged, jobs.Generation{ID: "test"}) }()
+	current := filepath.Join(dir, "tiles", "basemap", "current")
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if target, err := os.Readlink(current); err == nil && target == "test.pmtiles" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("current link did not change")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case err := <-result:
+		t.Fatalf("publish returned before the catalog could recover: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if _, err := database.Exec("DROP TRIGGER block_activation"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := publisher.Store.Dataset(t.Context(), "basemap")
+	if err != nil || catalog.Current == nil || catalog.Current.ID != "test" {
+		t.Fatalf("catalog was not reconciled: %+v %v", catalog, err)
+	}
+}
+
+func TestRoutingDiskBudgetIncludesTwoNewGraphsAndRetainedGraphs(t *testing.T) {
+	const gib = int64(1 << 30)
+	needed, retained := routingSpace(15*gib, false, jobs.Dataset{
+		Current: &jobs.Generation{Bytes: 30 * gib}, Previous: &jobs.Generation{Bytes: 31 * gib},
+	})
+	if needed < 90*gib || retained != 61*gib {
+		t.Fatalf("new budget %.1f GiB, retained %.1f GiB", float64(needed)/float64(gib), float64(retained)/float64(gib))
 	}
 }
