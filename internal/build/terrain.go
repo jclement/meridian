@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"image/color"
 	"image/draw"
 	"io"
 	"io/fs"
@@ -36,10 +37,7 @@ func (r *run) packTerrain(ctx context.Context, vrt, destination string) error {
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `CREATE TABLE metadata (name TEXT PRIMARY KEY,value TEXT);
-		CREATE TABLE tiles (zoom_level INTEGER,tile_column INTEGER,tile_row INTEGER,tile_data BLOB,
-		PRIMARY KEY(zoom_level,tile_column,tile_row))`)
-	if err != nil {
+	if err := createTerrainTables(ctx, tx); err != nil {
 		return err
 	}
 	b := geo.Box(r.coverage.Envelope())
@@ -54,7 +52,17 @@ func (r *run) packTerrain(ctx context.Context, vrt, destination string) error {
 	if err := r.renderTerrainPatches(ctx, tx, vrt); err != nil {
 		return err
 	}
+	if err := finalizeOverviews(ctx, tx); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+func createTerrainTables(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `CREATE TABLE metadata (name TEXT PRIMARY KEY,value TEXT);
+		CREATE TABLE tiles (zoom_level INTEGER,tile_column INTEGER,tile_row INTEGER,tile_data BLOB,
+		PRIMARY KEY(zoom_level,tile_column,tile_row))`)
+	return err
 }
 
 func insertPatch(ctx context.Context, tx *sql.Tx, dir string, patch terrainPatch) error {
@@ -94,9 +102,11 @@ func insertXYZ(ctx context.Context, tx *sql.Tx, dir, path string, patch terrainP
 	row := (1 << z) - 1 - y
 	if z < terrainPatchZoom {
 		body, err = mergeOverview(ctx, tx, z, x, row, body)
-		if err != nil {
-			return err
-		}
+	} else {
+		body, err = opaqueTerrainTile(body)
+	}
+	if err != nil {
+		return fmt.Errorf("finalizing terrain tile %d/%d/%d: %w", z, x, y, err)
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO tiles VALUES (?,?,?,?)
 		ON CONFLICT DO UPDATE SET tile_data=excluded.tile_data`, z, x, row, body)
@@ -125,6 +135,80 @@ func mergeOverview(ctx context.Context, tx *sql.Tx, z, x, row int, body []byte) 
 	draw.Draw(merged, merged.Bounds(), foreground, foreground.Bounds().Min, draw.Over)
 	var encoded bytes.Buffer
 	if err := nativewebp.Encode(&encoded, merged, nil); err != nil {
+		return nil, err
+	}
+	return encoded.Bytes(), nil
+}
+
+// Overview tiles can have contributions from multiple patches, so their masks stay intact
+// until the last patch has been inserted. Updating by key keeps only one tile blob in memory.
+func finalizeOverviews(ctx context.Context, tx *sql.Tx) error {
+	type tileKey struct{ z, x, row int }
+	rows, err := tx.QueryContext(ctx, "SELECT zoom_level,tile_column,tile_row FROM tiles WHERE zoom_level<?", terrainPatchZoom)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var keys []tileKey
+	for rows.Next() {
+		var key tileKey
+		if err := rows.Scan(&key.z, &key.x, &key.row); err != nil {
+			return err
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if err := finalizeOverview(ctx, tx, key.z, key.x, key.row); err != nil {
+			return fmt.Errorf("finalizing terrain overview %d/%d/%d: %w", key.z, key.x, (1<<key.z)-1-key.row, err)
+		}
+	}
+	return nil
+}
+
+func finalizeOverview(ctx context.Context, tx *sql.Tx, z, x, row int) error {
+	var body []byte
+	if err := tx.QueryRowContext(ctx, "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?", z, x, row).Scan(&body); err != nil {
+		return err
+	}
+	opaque, err := opaqueTerrainTile(body)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(opaque, body) {
+		return nil
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE tiles SET tile_data=? WHERE zoom_level=? AND tile_column=? AND tile_row=?", opaque, z, x, row)
+	return err
+}
+
+func opaqueTerrainTile(body []byte) ([]byte, error) {
+	img, _, err := image.Decode(bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	if opaque, ok := img.(interface{ Opaque() bool }); ok && opaque.Opaque() {
+		return body, nil
+	}
+	// Transparent pixels can lose their RGB channels in WebP or on canvas. Black encodes
+	// -10,000 m in Terrain-RGB, so replace masked samples with the opaque encoding for 0 m.
+	seaLevel := color.NRGBA{R: 1, G: 134, B: 160, A: 255}
+	bounds := img.Bounds()
+	filled := image.NewNRGBA(bounds)
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			pixel := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+			if pixel.A == 0 {
+				pixel = seaLevel
+			}
+			pixel.A = 255
+			filled.SetNRGBA(x, y, pixel)
+		}
+	}
+	var encoded bytes.Buffer
+	if err := nativewebp.Encode(&encoded, filled, nil); err != nil {
 		return nil, err
 	}
 	return encoded.Bytes(), nil

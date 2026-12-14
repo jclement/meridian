@@ -27,6 +27,7 @@ type accessCache struct {
 	mu            sync.Mutex
 	policy        Policy
 	policyExpires time.Time
+	policyRefresh chan struct{}
 	keys          map[[sha256.Size]byte]cachedKey
 	revision      uint64
 }
@@ -36,19 +37,44 @@ type lookupLimited int
 func (lookupLimited) Error() string { return "too many uncached authorization lookups" }
 
 func (a *Access) policy(r *http.Request) (Policy, error) {
-	a.cache.mu.Lock()
-	defer a.cache.mu.Unlock()
-	if now := time.Now(); now.Before(a.cache.policyExpires) {
-		return a.cache.policy, nil
+	ctx := r.Context()
+	for {
+		a.cache.mu.Lock()
+		if time.Now().Before(a.cache.policyExpires) {
+			policy := a.cache.policy
+			a.cache.mu.Unlock()
+			return policy, nil
+		}
+		if refreshing := a.cache.policyRefresh; refreshing != nil {
+			a.cache.mu.Unlock()
+			select {
+			case <-refreshing:
+				continue
+			case <-ctx.Done():
+				return Policy{}, ctx.Err()
+			}
+		}
+		refreshing := make(chan struct{})
+		a.cache.policyRefresh = refreshing
+		revision := a.cache.revision
+		a.cache.mu.Unlock()
+
+		// One shared refresh is independent of the caller's key lookup budget.
+		policy, err := a.Store.Policy(ctx)
+
+		a.cache.mu.Lock()
+		current := a.cache.revision == revision
+		if err == nil && current {
+			a.cache.policy, a.cache.policyExpires = policy, time.Now().Add(policyTTL)
+		}
+		a.cache.policyRefresh = nil
+		close(refreshing)
+		a.cache.mu.Unlock()
+		if err != nil || current {
+			return policy, err
+		}
+		// An admin edit invalidated the snapshot while SQLite was reading it.
 	}
-	if retry := a.lookups.take(ClientIP(r, a.TrustCloudflare), lookupRate, time.Now()); retry != 0 {
-		return Policy{}, lookupLimited(retry)
-	}
-	policy, err := a.Store.Policy(r.Context())
-	if err == nil {
-		a.cache.policy, a.cache.policyExpires = policy, time.Now().Add(policyTTL)
-	}
-	return policy, err
 }
 
 func (a *Access) key(r *http.Request, token string) (Key, error) {

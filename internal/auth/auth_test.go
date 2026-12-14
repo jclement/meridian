@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jclement/mapsrv/internal/db"
 )
@@ -142,7 +143,7 @@ func TestCacheAndPreLookupLimit(t *testing.T) {
 			t.Fatalf("negative cache consumed lookup allowance: %d", got)
 		}
 	}
-	for i := 1; i < lookupRate-1; i++ {
+	for i := 1; i < lookupRate; i++ {
 		if got := call(fmt.Sprintf("msk_%032d", i)).Code; got != 401 {
 			t.Fatalf("uncached invalid key = %d", got)
 		}
@@ -239,5 +240,78 @@ func TestLoginGlobalLimitAndServerSideLogout(t *testing.T) {
 	}
 	if res := login("192.0.2.200", "wrong"); res.Code != 429 {
 		t.Fatalf("distributed login attempts reached validation: %d", res.Code)
+	}
+}
+
+func TestPolicyRefreshDoesNotConsumeLookupBudget(t *testing.T) {
+	access := &Access{Store: testStore(t)}
+	req := httptest.NewRequest("GET", "/tiles", nil).WithContext(t.Context())
+	if _, err := access.policy(req); err != nil {
+		t.Fatal(err)
+	}
+	access.cache.policyExpires = time.Time{}
+	ip := ClientIP(req, false)
+	// Keep the bucket empty for the entire test, even if the scheduler pauses.
+	now := time.Now().Add(time.Minute)
+	for range lookupRate {
+		access.lookups.take(ip, lookupRate, now)
+	}
+	if _, err := access.policy(req); err != nil {
+		t.Fatalf("policy refresh required a key lookup token: %v", err)
+	}
+	if retry := access.lookups.take(ip, lookupRate, now); retry == 0 {
+		t.Fatal("policy refresh changed the exhausted key lookup budget")
+	}
+}
+
+func TestPolicyRefreshLeavesCachedKeysAvailable(t *testing.T) {
+	store := testStore(t)
+	access := &Access{Store: store}
+	_, token, err := store.CreateKey(t.Context(), KeyInput{Name: "known", Groups: []string{"tiles"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", "/tiles", nil).WithContext(t.Context())
+	if _, err := access.key(req, token); err != nil {
+		t.Fatal(err)
+	}
+	// The test store allows one connection. Occupy it to block SQLite during refresh.
+	connection, err := store.DB.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	refreshDone := make(chan error, 1)
+	go func() { _, err := access.policy(req); refreshDone <- err }()
+	deadline := time.After(2 * time.Second)
+	for {
+		if access.cache.mu.TryLock() {
+			refreshing := access.cache.policyRefresh != nil
+			access.cache.mu.Unlock()
+			if refreshing {
+				break
+			}
+		}
+		select {
+		case <-deadline:
+			t.Fatal("policy query did not start with the cache mutex released")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	cachedDone := make(chan error, 1)
+	go func() { _, err := access.key(req, token); cachedDone <- err }()
+	select {
+	case err := <-cachedDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-deadline:
+		t.Fatal("cached key was blocked by the policy query")
+	}
+	if err := connection.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-refreshDone; err != nil {
+		t.Fatal(err)
 	}
 }

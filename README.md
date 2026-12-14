@@ -79,6 +79,11 @@ images and recreate the services. The gateway, worker and Valhalla opt out of Wa
 If you lose the admin password, set a new one in `.env` and recreate the gateway. This
 invalidates the existing admin cookies.
 
+Failed sign-ins are capped at five per IP and 30 globally per minute. Repeated failed
+attempts from several IPs can temporarily block a legitimate admin login. The admin
+account shares one session generation, so signing out in one browser signs out every
+admin browser.
+
 ## Configuration
 
 | Environment variable | Default | Purpose |

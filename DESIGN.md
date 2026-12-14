@@ -139,8 +139,10 @@ untouched.
 
 **Disk guard:** compare free space with the build's new allocations before downloading.
 Routing budgets for approximately two new graph copies and the PBF and merge scratch. The
-larger of observed graph sizes and a PBF-based estimate sets the graph budget. The total
-budget includes current and previous graphs, which already occupy disk.
+larger of observed graph sizes and a PBF-based estimate sets the graph budget. Elevation
+reserves download space only for missing DEM inputs and separately budgets output for all
+selected cells and scratch for one raster piece. The total routing budget includes current
+and previous graphs, which already occupy disk.
 
 ## 5. Public HTTP API
 
@@ -360,8 +362,9 @@ docker/                Dockerfile (serve), Dockerfile.worker
   credentialed CORS and emits `Access-Control-Allow-Origin: *` even for requests
   without an Origin header. Global CORS origin lists and origin-scoped keys disable edge
   caching. Policies are cached for five seconds and key results (including misses) for ten
-  seconds. A per-IP bucket gates cache misses before SQLite. Admin edits invalidate the
-  local cache immediately.
+  seconds. A per-IP bucket gates key cache misses before SQLite. One shared policy refresh
+  runs independently of that bucket and leaves the cache lock free during the query.
+  Admin edits invalidate the local cache immediately.
 - Admin cookies are signed with the persisted secret and current password hash so a password
   change invalidates prior sessions. Admin mutation requests with an Origin require the
   configured public origin. CLI key creation prints plaintext once to stdout.
@@ -398,6 +401,7 @@ docker/                Dockerfile (serve), Dockerfile.worker
 - Key exports contain metadata only. Imports support CSV and JSON preview, then create a
   complete batch of fresh credentials in a single SQLite transaction.
 - Coverage polygons are split at the antimeridian before DEM selection. Terrain is cut into
-  XYZ-aligned pieces with transparent pixels outside the cutline. Overviews combine those
-  pieces without averaging Terrain-RGB channels. TileJSON provides the enclosing `bounds`,
+  XYZ-aligned pieces with an internal mask. Overviews combine those pieces without
+  averaging Terrain-RGB channels. Published WebP tiles are opaque, with masked samples
+  encoded as 0 m after merging. TileJSON provides the enclosing `bounds`,
   a center inside coverage and a `coverage` GeoJSON geometry for exact disjoint extents.

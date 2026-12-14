@@ -13,7 +13,11 @@ import (
 	"github.com/jclement/mapsrv/internal/geofabrik"
 )
 
-const maxDEMSize = 32 << 20
+const (
+	maxDEMSize       = 32 << 20
+	demOutputPerCell = 16 << 20
+	demRasterScratch = 2 << 30
+)
 
 type demCell struct {
 	geofabrik.DEMCell
@@ -21,27 +25,27 @@ type demCell struct {
 }
 
 func (r *run) demSources(ctx context.Context) error {
-	cells, err := geofabrik.FetchDEMCells(ctx, r.coverage)
+	catalog, err := geofabrik.FetchDEMCells(ctx, r.coverage)
 	if err != nil {
 		return err
 	}
 	client := &http.Client{Timeout: 3 * time.Minute}
-	if len(cells) == 0 {
+	if len(catalog) == 0 {
 		return fmt.Errorf("Copernicus has no land DEM tiles for the chosen coverage")
 	}
-	// One raster piece is staged at a time. Budget the selected inputs and finished tiles separately.
-	required := int64(len(cells))*(maxDEMSize+(16<<20)) + (2 << 30)
-	if err := requireSpace(r.config.DataDir, required); err != nil {
+	dir := filepath.Join(r.config.DataDir, "sources", "dem", "copernicus-90")
+	cells := make([]demCell, 0, len(catalog))
+	for _, item := range catalog {
+		cells = append(cells, demCell{DEMCell: item, path: filepath.Join(dir, item.Name+".tif")})
+	}
+	if err := requireSpace(r.config.DataDir, demDiskBudget(cells)); err != nil {
 		return err
 	}
-	dir := filepath.Join(r.config.DataDir, "sources", "dem", "copernicus-90")
 	if err := os.MkdirAll(dir, 0750); err != nil {
 		return err
 	}
-	parts := []string{"copernicus-glo90-terrain-webp-512-hgt3601-v2", r.coverage.AsText()}
-	for _, item := range cells {
-		cell := demCell{DEMCell: item}
-		cell.path = filepath.Join(dir, cell.Name+".tif")
+	parts := []string{"copernicus-glo90-terrain-webp-512-hgt3601-v3", r.coverage.AsText()}
+	for _, cell := range cells {
 		changed, err := downloadDEM(ctx, client, cell)
 		if err != nil {
 			return err
@@ -61,8 +65,24 @@ func (r *run) demSources(ctx context.Context) error {
 	return nil
 }
 
+func demDiskBudget(cells []demCell) int64 {
+	// Cached inputs already occupy disk. Output and patch scratch still need room.
+	required := int64(len(cells))*demOutputPerCell + demRasterScratch
+	for _, cell := range cells {
+		if !demCached(cell.path) {
+			required += maxDEMSize
+		}
+	}
+	return required
+}
+
+func demCached(path string) bool {
+	stat, err := os.Stat(path)
+	return err == nil && stat.Mode().IsRegular() && stat.Size() > 0
+}
+
 func downloadDEM(ctx context.Context, client *http.Client, cell demCell) (bool, error) {
-	if stat, err := os.Stat(cell.path); err == nil && stat.Size() > 0 {
+	if demCached(cell.path) {
 		return false, nil
 	}
 	address := geofabrik.DEMBase + "/" + cell.Name + "/" + cell.Name + ".tif"
