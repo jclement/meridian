@@ -1,0 +1,5 @@
+#!/bin/sh
+# Preserve the local task interface and bound compiler parallelism on hosted runners.
+set -eu
+export GOMAXPROCS=2 GOFLAGS=-p=2 RAYON_NUM_THREADS=2
+exec nice -n 10 "$@"

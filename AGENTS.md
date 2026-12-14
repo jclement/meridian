@@ -1,11 +1,11 @@
-# AGENTS.md — using mapsrv
+# AGENTS.md — using meridian
 
-> Keep this file accurate: it is served by every mapsrv instance at `GET /AGENTS.md` with
+> Keep this file accurate: it is served by every meridian instance at `GET /AGENTS.md` with
 > `{{BASE_URL}}` replaced by the instance's public URL. An agent in another project should be
 > able to integrate maps, routing and elevation from this page alone. When an endpoint changes,
 > update this file in the same commit.
 
-mapsrv is a self-hosted map backend: **vector tiles** (OpenMapTiles schema), **routing**
+meridian is a self-hosted map backend: **vector tiles** (OpenMapTiles schema), **routing**
 (Valhalla, plus an OSRM-compatible endpoint) and **elevation** (Copernicus 90 m). Coverage is
 limited to the regions the operator has loaded (initially North America); requests outside it
 return 404 (tiles) or a Valhalla "no route" error.
@@ -14,16 +14,16 @@ Base URL: `{{BASE_URL}}`
 
 ## Authentication
 
-Most endpoints need an API key (`msk_…`). Pass it any of these ways:
+Most endpoints need an API key (`mrd_…`). Pass it any of these ways:
 
-- query string `?key=msk_…` — use this for anything a browser/map library fetches
+- query string `?key=mrd_…` — use this for anything a browser/map library fetches
   (styles, TileJSON, tiles, fonts);
-- header `Authorization: Bearer msk_…`;
-- header `X-API-Key: msk_…`.
+- header `Authorization: Bearer mrd_…`;
+- header `X-API-Key: mrd_…`.
 
 A key can be limited to some endpoint groups (`tiles`, `routing`, `elevation`) and to some
 browser origins. Ask the operator for a key; never commit one — read it from the app's env
-(suggested name: `MAPSRV_API_KEY`). Errors are JSON:
+(suggested name: `MERIDIAN_API_KEY`). Errors are JSON:
 `{"error":{"code":"…","message":"…"}}` — 401 missing/bad key, 403 not allowed, 429 slow down
 (honour `Retry-After`), 503 data loading.
 
@@ -38,7 +38,7 @@ const map = new maplibregl.Map({
 ```
 
 Styles: `GET /styles` lists them as an object keyed by style name (e.g. `light`, `dark`, `outdoor`). The style JSON already
-points its sources, glyphs and sprites back at mapsrv with your key — you only supply the style
+points its sources, glyphs and sprites back at meridian with your key — you only supply the style
 URL. Mobile (MapLibre Native iOS/Android) takes the same style URL.
 
 Building your own style: use the TileJSON source
@@ -118,7 +118,7 @@ keep MapLibre's attribution control on.
 
 ---
 
-## Working on mapsrv itself
+## Working on meridian itself
 
 Read `DESIGN.md` first (architecture, decisions, data layout). Use `mise tasks` to discover
 commands and `mise run check` before calling work done. Go, one module, `modernc.org/sqlite`

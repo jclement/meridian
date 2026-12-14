@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/jclement/mapsrv/internal/geo"
+	"github.com/jclement/meridian/internal/geo"
 )
 
 func TestNorthAmericaDEMSelection(t *testing.T) {

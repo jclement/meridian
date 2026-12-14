@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/jclement/mapsrv/internal/auth"
-	"github.com/jclement/mapsrv/internal/config"
+	"github.com/jclement/meridian/internal/auth"
+	"github.com/jclement/meridian/internal/config"
 	"github.com/spf13/cobra"
 )
 
 func adminCommand() *cobra.Command {
-	admin := &cobra.Command{Use: "admin", Short: "Manage the local mapsrv installation"}
+	admin := &cobra.Command{Use: "admin", Short: "Manage the local meridian installation"}
 	var name, groups, note, format string
 	var jsonOutput bool
 	create := &cobra.Command{Use: "create-key", Short: "Generate an API key and print the secret once", Args: cobra.NoArgs}

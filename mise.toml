@@ -1,5 +1,7 @@
 [tools]
 go = "1.27.5"
+goreleaser = "2.18.0"
+cosign = "3.1.6"
 node = "26.14.0"
 
 [env]
@@ -10,14 +12,14 @@ description = "Download Go dependencies"
 run = ["go mod download", "npm --prefix web/admin ci"]
 
 [tasks.build]
-description = "Build the static mapsrv binary"
+description = "Build the static meridian binary"
 depends = ["web:build"]
 run = "CGO_ENABLED=0 heavy scripts/build"
 
 [tasks.dev]
 description = "Build and run the local gateway"
 depends = ["build"]
-run = "MAPSRV_DATA_DIR=${MAPSRV_DATA_DIR:-./data} ./bin/mapsrv serve"
+run = "MERIDIAN_DATA_DIR=${MERIDIAN_DATA_DIR:-./data} ./bin/meridian serve"
 
 [tasks.test]
 description = "Run Go tests with race detection"
@@ -37,12 +39,18 @@ run = ["mise run lint", "mise run test", "mise run web:check", "mise run build"]
 
 [tasks."docker:build"]
 description = "Build the gateway and worker images locally"
-run = "heavy docker compose --parallel 1 --env-file deploy/.env.sample -f deploy/docker-compose.yml build"
+run = "heavy docker compose --parallel 1 --env-file deploy/.env.sample -f deploy/docker-compose.yml -f deploy/docker-compose.build.yml build"
 
 [tasks.snapshot]
-description = "Build a versioned binary in dist"
-depends = ["web:build"]
-run = "CGO_ENABLED=0 heavy scripts/build dist/mapsrv"
+description = "Create an unpublished GoReleaser snapshot"
+run = """
+#!/bin/sh
+set -eu
+if docker info >/dev/null 2>&1; then
+  exec heavy goreleaser release --snapshot --clean --parallelism=2 --skip=sign
+fi
+exec heavy goreleaser release --snapshot --clean --parallelism=2 --skip=docker,sign
+"""
 
 [tasks."dev:reset"]
 description = "Remove local build artifacts and local data"

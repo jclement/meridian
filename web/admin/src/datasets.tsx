@@ -39,8 +39,8 @@ export function Datasets() {
       </div>
     </Panel>)}</div>
     <Panel title="Job history" actions={<div className="toolbar"><span className="muted">{active} active</span>
-      <button onClick={() => download('mapsrv-jobs.json','application/json',JSON.stringify(jobs.data ?? [],null,2))}>JSON</button>
-      <button onClick={() => download('mapsrv-jobs.csv','text/csv',csv([['ID','Dataset','Action','State','Queued','Finished'],...(jobs.data??[]).map(job => [job.id,job.dataset,job.action,job.state,dateTime(job.queued),dateTime(job.finished)])]))}>CSV</button>
+      <button onClick={() => download('meridian-jobs.json','application/json',JSON.stringify(jobs.data ?? [],null,2))}>JSON</button>
+      <button onClick={() => download('meridian-jobs.csv','text/csv',csv([['ID','Dataset','Action','State','Queued','Finished'],...(jobs.data??[]).map(job => [job.id,job.dataset,job.action,job.state,dateTime(job.queued),dateTime(job.finished)])]))}>CSV</button>
     </div>}>
       {jobs.data?.length ? <div className="table-wrap"><table>
         <thead><tr><th>Job</th><th>Dataset</th><th>Action</th><th>State</th><th>Step</th><th>Queued</th><th>Log</th></tr></thead>

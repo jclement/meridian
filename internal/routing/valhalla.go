@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jclement/mapsrv/internal/httpx"
+	"github.com/jclement/meridian/internal/httpx"
 )
 
 const (

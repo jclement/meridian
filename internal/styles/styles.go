@@ -12,9 +12,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jclement/mapsrv/assets"
-	"github.com/jclement/mapsrv/internal/httpx"
-	"github.com/jclement/mapsrv/internal/tiles"
+	"github.com/jclement/meridian/assets"
+	"github.com/jclement/meridian/internal/httpx"
+	"github.com/jclement/meridian/internal/tiles"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 

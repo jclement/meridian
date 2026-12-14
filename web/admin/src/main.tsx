@@ -26,13 +26,13 @@ const navigation = [
 ] as const
 
 function ThemeButton() {
-  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem('mapsrv-theme') as Theme | null) ?? 'system')
+  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem('meridian-theme') as Theme | null) ?? 'system')
   useEffect(() => {
     const media = matchMedia('(prefers-color-scheme: dark)')
     const apply = () => document.documentElement.classList.toggle('dark', theme === 'dark' || theme === 'system' && media.matches)
     apply()
     media.addEventListener('change', apply)
-    localStorage.setItem('mapsrv-theme', theme)
+    localStorage.setItem('meridian-theme', theme)
     return () => media.removeEventListener('change', apply)
   }, [theme])
   const next = { system: 'light', light: 'dark', dark: 'system' } as const
@@ -42,14 +42,14 @@ function ThemeButton() {
 
 function Footer() {
   const health = useQuery({ queryKey:['health'], queryFn:() => request<Health>('/healthz'), retry:false })
-  return <footer><span>© {new Date().getFullYear()} Jeff Clement</span><code>{health.data?.version ?? 'mapsrv'}</code><a href="/AGENTS.md">API guide <ChevronRight size={12} /></a></footer>
+  return <footer><span>© {new Date().getFullYear()} Jeff Clement</span><code>{health.data?.version ?? 'meridian'}</code><a href="/AGENTS.md">API guide <ChevronRight size={12} /></a></footer>
 }
 
 function Shell() {
   const session = useAdmin<{ username: string }>('/session')
   const queries = useQueryClient()
   const [logoutError, setLogoutError] = useState<unknown>()
-  if (session.isPending) return <main className="login-view"><div className="loading">Connecting to mapsrv…</div></main>
+  if (session.isPending) return <main className="login-view"><div className="loading">Connecting to meridian…</div></main>
   if (session.error instanceof RequestError && session.error.status === 401) {
     return <Login onSuccess={() => { void queries.invalidateQueries({ queryKey:['/session'] }) }} />
   }
@@ -60,7 +60,7 @@ function Shell() {
     catch (err) { setLogoutError(err) }
   }
   return <div className="shell">
-    <header className="topbar"><Link to="/" className="brand"><MapPinned size={18} />mapsrv</Link>
+    <header className="topbar"><Link to="/" className="brand"><MapPinned size={18} />meridian</Link>
       <span className="topbar-divider" /><span className="console-label">Operator console</span>
       <div className="topbar-actions"><ThemeButton /><button onClick={() => void logout()} aria-label="Sign out" title="Sign out"><LogOut size={15} /></button></div>
     </header>
@@ -75,8 +75,8 @@ function Shell() {
 
 function Landing() {
   return <main className="landing">
-    <header className="topbar"><a className="brand" href="/"><MapPinned size={18} />mapsrv</a><div className="topbar-actions"><a href="/AGENTS.md">API guide</a><a href="/admin/">Admin</a><ThemeButton /></div></header>
-    <div className="landing-body"><h1>mapsrv</h1><p>Vector tiles, routing and elevation.</p><MapPanel label="Public map coverage" publicMap /><Footer /></div>
+    <header className="topbar"><a className="brand" href="/"><MapPinned size={18} />meridian</a><div className="topbar-actions"><a href="/AGENTS.md">API guide</a><a href="/admin/">Admin</a><ThemeButton /></div></header>
+    <div className="landing-body"><h1>meridian</h1><p>Vector tiles, routing and elevation.</p><MapPanel label="Public map coverage" publicMap /><Footer /></div>
   </main>
 }
 

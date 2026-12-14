@@ -28,7 +28,7 @@ test('sign in and manage the gateway at 375px', async ({ page }) => {
   const form = page.getByRole('dialog')
   await form.getByLabel('Name',{ exact:true }).fill('Browser sample')
   await form.getByRole('button',{ name:'Create key' }).click()
-  await expect(page.getByLabel('New API key')).toHaveValue(/^msk_[A-Za-z0-9]{32}$/)
+  await expect(page.getByLabel('New API key')).toHaveValue(/^mrd_[A-Za-z0-9]{32}$/)
   await page.getByRole('button',{ name:'Done' }).click()
   await page.getByRole('button',{ name:'Import',exact:true }).click()
   await page.getByLabel('CSV or JSON file').setInputFiles({
@@ -37,7 +37,7 @@ test('sign in and manage the gateway at 375px', async ({ page }) => {
   await page.getByRole('button',{ name:'Preview import' }).click()
   await expect(page.getByRole('dialog').getByRole('cell',{ name:'Imported sample' })).toBeVisible()
   await page.getByRole('button',{ name:'Generate 1 key' }).click()
-  await expect(page.getByLabel('Credential for Imported sample')).toHaveValue(/^msk_[A-Za-z0-9]{32}$/)
+  await expect(page.getByLabel('Credential for Imported sample')).toHaveValue(/^mrd_[A-Za-z0-9]{32}$/)
   await page.getByRole('button',{ name:'Done' }).click()
   await navigation.getByRole('link',{ name:'Access' }).click()
   await expect(page.getByRole('heading',{ name:'Endpoint policies' })).toBeVisible()

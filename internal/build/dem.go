@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/jclement/mapsrv/internal/geofabrik"
+	"github.com/jclement/meridian/internal/geofabrik"
 )
 
 const (

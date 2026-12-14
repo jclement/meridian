@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 
-	"github.com/jclement/mapsrv/internal/geo"
+	"github.com/jclement/meridian/internal/geo"
 	"github.com/peterstace/simplefeatures/geom"
 )
 

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jclement/mapsrv/internal/db"
+	"github.com/jclement/meridian/internal/db"
 )
 
 func TestQueueTransitions(t *testing.T) {

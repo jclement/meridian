@@ -10,7 +10,7 @@ func TestWorkerMemoryBudget(t *testing.T) {
 	}{
 		{"22g", "16g", true}, {"5g", "2g", true}, {"2gb", "2g", false}, {"5g", "invalid", false}, {"", "16g", true},
 	} {
-		t.Setenv("MAPSRV_WORKER_MEMORY_LIMIT", example.limit)
+		t.Setenv("MERIDIAN_WORKER_MEMORY_LIMIT", example.limit)
 		err := (Config{WorkerJavaHeap: example.heap}).ValidateWorkerMemory()
 		if (err == nil) != example.valid {
 			t.Errorf("limit %q, heap %q: %v", example.limit, example.heap, err)

@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const directory = process.env.MAPSRV_BROWSER_TEST_DATA || mkdtempSync(join(tmpdir(), 'mapsrv-browser-'))
+const directory = process.env.MERIDIAN_BROWSER_TEST_DATA || mkdtempSync(join(tmpdir(), 'meridian-browser-'))
 const baseURL = 'http://127.0.0.1:18781'
 const password = 'local-browser-test-only'
 
@@ -13,12 +13,12 @@ export default defineConfig({
   workers: 1,
   use: { ...devices['Desktop Chrome'], baseURL, launchOptions: { args: ['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'] } },
   webServer: {
-    command: '../../bin/mapsrv serve',
+    command: '../../bin/meridian serve',
     url: baseURL + '/healthz',
     reuseExistingServer: false,
     env: {
-      MAPSRV_ADMIN_PASSWORD: password, MAPSRV_LISTEN: '127.0.0.1:18781',
-      MAPSRV_PUBLIC_URL: baseURL, MAPSRV_DATA_DIR: directory,
+      MERIDIAN_ADMIN_PASSWORD: password, MERIDIAN_LISTEN: '127.0.0.1:18781',
+      MERIDIAN_PUBLIC_URL: baseURL, MERIDIAN_DATA_DIR: directory,
     },
   },
 })

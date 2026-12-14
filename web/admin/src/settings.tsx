@@ -57,7 +57,7 @@ export function System() {
     <ErrorText error={info.error || limits.error} />
     <div className="overview-grid lower-grid">
       <Panel title="Services"><dl className="facts system-facts">
-        <dt>mapsrv</dt><dd><code>{data?.version ?? '—'}</code></dd>
+        <dt>meridian</dt><dd><code>{data?.version ?? '—'}</code></dd>
         <dt>Valhalla</dt><dd><Status state={data?.valhalla.reachable ? 'succeeded' : 'pending'}>{data?.valhalla.reachable ? data.valhalla.version || 'Reachable' : 'Waiting'}</Status></dd>
         <dt>Go runtime</dt><dd>{data?.go ?? '—'}</dd><dt>Platform</dt><dd>{data?.platform ?? '—'}</dd>
         <dt>Gateway memory</dt><dd>{formatBytes(data?.process_bytes)}</dd><dt>System memory</dt><dd>{formatBytes(data?.host_memory_bytes)}</dd>

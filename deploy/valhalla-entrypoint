@@ -27,7 +27,7 @@ while :; do
   if [ -n "$route" ] && [ -r "$config" ] && [ -r "$data/valhalla/current/valhalla_tiles.tar" ]; then
     if [ -z "$child" ] || ! kill -0 "$child" 2>/dev/null; then
       stop_child
-      valhalla_service "$config" "${MAPSRV_VALHALLA_THREADS:-8}" &
+      valhalla_service "$config" "${MERIDIAN_VALHALLA_THREADS:-8}" &
       child=$!
     fi
   fi

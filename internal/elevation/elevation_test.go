@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jclement/mapsrv/internal/routing"
+	"github.com/jclement/meridian/internal/routing"
 )
 
 func TestElevation(t *testing.T) {

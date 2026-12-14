@@ -11,7 +11,7 @@ import (
 	"os"
 	"sync"
 
-	"github.com/jclement/mapsrv/internal/geo"
+	"github.com/jclement/meridian/internal/geo"
 	"github.com/peterstace/simplefeatures/geom"
 	"github.com/protomaps/go-pmtiles/pmtiles"
 )

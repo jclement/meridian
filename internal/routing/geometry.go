@@ -6,7 +6,7 @@ import (
 	"math"
 	"strings"
 
-	"github.com/jclement/mapsrv/internal/geo"
+	"github.com/jclement/meridian/internal/geo"
 )
 
 type lineString struct {

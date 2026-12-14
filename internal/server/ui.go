@@ -10,7 +10,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/jclement/mapsrv/internal/httpx"
+	"github.com/jclement/meridian/internal/httpx"
 )
 
 //go:embed static

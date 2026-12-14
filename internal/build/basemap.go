@@ -12,8 +12,8 @@ import (
 	"path/filepath"
 	"strconv"
 
-	"github.com/jclement/mapsrv/internal/geo"
-	"github.com/jclement/mapsrv/internal/tiles"
+	"github.com/jclement/meridian/internal/geo"
+	"github.com/jclement/meridian/internal/tiles"
 	"github.com/peterstace/simplefeatures/geom"
 	"github.com/protomaps/go-pmtiles/pmtiles"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -25,7 +25,7 @@ func (r *run) basemap(ctx context.Context, step func(string) error) (string, err
 	if err := os.MkdirAll(cache, 0750); err != nil {
 		return "", err
 	}
-	args := []string{"-Xmx" + r.config.WorkerJavaHeap, "-jar", "/opt/mapsrv/planetiler.jar",
+	args := []string{"-Xmx" + r.config.WorkerJavaHeap, "-jar", "/opt/meridian/planetiler.jar",
 		"--osm_path=" + r.pbf, "--output=" + output, "--download",
 		"--data_dir=" + cache, "--download_dir=" + filepath.Join(cache, "sources"), "--tmpdir=" + filepath.Join(r.stage, "planetiler-tmp"), "--maxzoom=14", "--minzoom=0",
 		"--threads=" + strconv.Itoa(r.config.WorkerThreads)}

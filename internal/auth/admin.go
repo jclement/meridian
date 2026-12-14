@@ -15,11 +15,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/jclement/mapsrv/internal/httpx"
+	"github.com/jclement/meridian/internal/httpx"
 )
 
 const (
-	sessionCookie                = "mapsrv_session"
+	sessionCookie                = "meridian_session"
 	sessionLifetime              = 7 * 24 * time.Hour
 	loginAttemptsPerMinute       = 5
 	globalLoginAttemptsPerMinute = 30
@@ -40,7 +40,7 @@ type Admin struct {
 // ValidateAdminPassword enforces the minimum administrator password length.
 func ValidateAdminPassword(password string) error {
 	if utf8.RuneCountInString(password) < minimumPasswordCharacters {
-		return fmt.Errorf("MAPSRV_ADMIN_PASSWORD must be at least %d characters", minimumPasswordCharacters)
+		return fmt.Errorf("MERIDIAN_ADMIN_PASSWORD must be at least %d characters", minimumPasswordCharacters)
 	}
 	return nil
 }
@@ -82,7 +82,7 @@ func (a *Admin) Require(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if !a.Valid(r) {
-			httpx.Error(w, 401, "unauthorized", "Sign in to administer mapsrv.")
+			httpx.Error(w, 401, "unauthorized", "Sign in to administer meridian.")
 			return
 		}
 		if r.Method != "GET" && r.Method != "HEAD" && !a.sameOrigin(r) {

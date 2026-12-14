@@ -6,12 +6,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jclement/mapsrv/internal/config"
-	"github.com/jclement/mapsrv/internal/jobs"
+	"github.com/jclement/meridian/internal/config"
+	"github.com/jclement/meridian/internal/jobs"
 )
 
 func TestMetadata(t *testing.T) {
-	t.Setenv("MAPSRV_PUBLIC_URL", "https://maps.example.net")
+	t.Setenv("MERIDIAN_PUBLIC_URL", "https://maps.example.net")
 	cfg, err := config.Load()
 	if err != nil {
 		t.Fatal(err)

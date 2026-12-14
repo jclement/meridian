@@ -34,9 +34,9 @@ export function KeyImport({ onClose }: { onClose: () => void }) {
       <div className="table-wrap"><table><thead><tr><th>Name</th><th>New credential</th></tr></thead><tbody>
         {create.data.map(key => <tr key={key.id}><td>{key.name}</td><td><input className="mono" readOnly value={key.secret} aria-label={`Credential for ${key.name}`} onFocus={event => event.target.select()} /></td></tr>)}
       </tbody></table></div>
-      <div className="toolbar"><button className="primary" onClick={() => download('mapsrv-new-credentials.json','application/json',JSON.stringify(create.data,null,2))}>Download credentials</button><button onClick={onClose}>Done</button></div>
+      <div className="toolbar"><button className="primary" onClick={() => download('meridian-new-credentials.json','application/json',JSON.stringify(create.data,null,2))}>Download credentials</button><button onClick={onClose}>Done</button></div>
     </> : <>
-      <p>Upload key settings from a mapsrv export. Import creates fresh credentials with the selected settings.</p>
+      <p>Upload key settings from a meridian export. Import creates fresh credentials with the selected settings.</p>
       <form onSubmit={event => void open(event)}>
         <label>CSV or JSON file<input type="file" name="file" accept=".csv,.json" required /></label>
         <button disabled={preview.isPending}>Preview import</button>

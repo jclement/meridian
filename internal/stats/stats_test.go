@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jclement/mapsrv/internal/db"
-	"github.com/jclement/mapsrv/internal/geo"
+	"github.com/jclement/meridian/internal/db"
+	"github.com/jclement/meridian/internal/geo"
 )
 
 func TestUsageRollups(t *testing.T) {

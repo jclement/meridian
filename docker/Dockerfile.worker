@@ -1,19 +1,21 @@
-# The worker extends Valhalla's pinned tool image with the data preparation tools.
+# Share the Valhalla tool runtime between local builds and GoReleaser images.
 FROM protomaps/go-pmtiles:v1.31.2 AS pmtiles
 FROM eclipse-temurin:25-jre-noble AS java
 
-FROM golang:1.27.5 AS worker-build
+FROM --platform=$BUILDPLATFORM golang:1.27.5 AS worker-build
 WORKDIR /src
 ENV CGO_ENABLED=0 GOFLAGS=-p=2 GOMAXPROCS=2
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-ARG VERSION=dev
-ARG COMMIT=unknown
-ARG BUILD_DATE=unknown
-RUN --mount=type=cache,id=mapsrv-go-build,target=/root/.cache/go-build,sharing=locked scripts/build /out/mapsrv
+ARG TARGETOS TARGETARCH
+ARG MERIDIAN_BUILD_VERSION=dev
+ARG MERIDIAN_BUILD_COMMIT=unknown
+ARG MERIDIAN_BUILD_DATE=unknown
+RUN --mount=type=cache,id=meridian-go-build,target=/root/.cache/go-build,sharing=locked \
+    GOOS=$TARGETOS GOARCH=$TARGETARCH scripts/build /out/meridian
 
-FROM ghcr.io/valhalla/valhalla:3.9.3
+FROM ghcr.io/valhalla/valhalla:3.9.3 AS runtime
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl gdal-bin osmium-tool python3-numpy \
@@ -22,9 +24,21 @@ COPY --from=java /opt/java/openjdk /opt/java/openjdk
 ENV JAVA_HOME=/opt/java/openjdk
 ENV PATH="/opt/java/openjdk/bin:${PATH}"
 COPY --from=pmtiles /go-pmtiles /usr/local/bin/pmtiles
-COPY --from=worker-build /out/mapsrv /usr/local/bin/mapsrv
 ADD --checksum=sha256:ef972d7ce4688c182fe05399dbebc877cb23ea38467f91454f61c9d95fb32248 \
-    https://github.com/onthegomap/planetiler/releases/download/v0.11.2/planetiler.jar /opt/mapsrv/planetiler.jar
+    https://github.com/onthegomap/planetiler/releases/download/v0.11.2/planetiler.jar /opt/meridian/planetiler.jar
+LABEL org.opencontainers.image.source="https://github.com/jclement/meridian" \
+      org.opencontainers.image.title="Meridian worker" \
+      org.opencontainers.image.licenses="MIT"
+COPY LICENSE assets/LICENSES.md /usr/share/doc/meridian/
+COPY assets/fonts/OFL.txt /usr/share/doc/meridian/fonts/
+COPY assets/sprites/LICENSE.txt /usr/share/doc/meridian/sprites/
 WORKDIR /data
-ENTRYPOINT ["/usr/local/bin/mapsrv"]
+ENTRYPOINT ["/usr/local/bin/meridian"]
 CMD ["worker"]
+
+FROM runtime AS release
+ARG TARGETPLATFORM
+COPY ${TARGETPLATFORM}/meridian /usr/local/bin/meridian
+
+FROM runtime AS local
+COPY --from=worker-build /out/meridian /usr/local/bin/meridian

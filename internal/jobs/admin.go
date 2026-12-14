@@ -15,8 +15,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jclement/mapsrv/internal/geofabrik"
-	"github.com/jclement/mapsrv/internal/httpx"
+	"github.com/jclement/meridian/internal/geofabrik"
+	"github.com/jclement/meridian/internal/httpx"
 )
 
 type admin struct {

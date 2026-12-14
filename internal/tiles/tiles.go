@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jclement/mapsrv/internal/geo"
-	"github.com/jclement/mapsrv/internal/httpx"
+	"github.com/jclement/meridian/internal/geo"
+	"github.com/jclement/meridian/internal/httpx"
 	"github.com/protomaps/go-pmtiles/pmtiles"
 )
 

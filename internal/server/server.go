@@ -8,16 +8,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jclement/mapsrv"
-	"github.com/jclement/mapsrv/internal/auth"
-	"github.com/jclement/mapsrv/internal/config"
-	"github.com/jclement/mapsrv/internal/elevation"
-	"github.com/jclement/mapsrv/internal/httpx"
-	"github.com/jclement/mapsrv/internal/jobs"
-	"github.com/jclement/mapsrv/internal/routing"
-	"github.com/jclement/mapsrv/internal/stats"
-	"github.com/jclement/mapsrv/internal/styles"
-	"github.com/jclement/mapsrv/internal/tiles"
+	"github.com/jclement/meridian"
+	"github.com/jclement/meridian/internal/auth"
+	"github.com/jclement/meridian/internal/config"
+	"github.com/jclement/meridian/internal/elevation"
+	"github.com/jclement/meridian/internal/httpx"
+	"github.com/jclement/meridian/internal/jobs"
+	"github.com/jclement/meridian/internal/routing"
+	"github.com/jclement/meridian/internal/stats"
+	"github.com/jclement/meridian/internal/styles"
+	"github.com/jclement/meridian/internal/tiles"
 )
 
 // New constructs the HTTP handler for a configured gateway.
@@ -73,7 +73,7 @@ func New(cfg config.Config, version string, admin *auth.Admin, access *auth.Acce
 	})
 	mux.HandleFunc("GET /AGENTS.md", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-		_, _ = w.Write([]byte(strings.ReplaceAll(mapsrv.AgentsGuide, "{{BASE_URL}}", cfg.PublicURL.String())))
+		_, _ = w.Write([]byte(strings.ReplaceAll(meridian.AgentsGuide, "{{BASE_URL}}", cfg.PublicURL.String())))
 	})
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		if access != nil && access.TilesPublic(r) {
@@ -81,7 +81,7 @@ func New(cfg config.Config, version string, admin *auth.Admin, access *auth.Acce
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = w.Write([]byte("mapsrv — vector tiles, routing and elevation. See /AGENTS.md.\n"))
+		_, _ = w.Write([]byte("meridian — vector tiles, routing and elevation. See /AGENTS.md.\n"))
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")

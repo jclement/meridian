@@ -13,7 +13,7 @@ export default defineConfig({
   test: { environment: 'jsdom', include: ['src/**/*.test.{ts,tsx}'] },
   server: {
     proxy: {
-      '/admin/api': process.env.MAPSRV_ADMIN_DEV_UPSTREAM || 'http://localhost:8080',
+      '/admin/api': process.env.MERIDIAN_ADMIN_DEV_UPSTREAM || 'http://localhost:8080',
       '/healthz': 'http://localhost:8080',
       '/readyz': 'http://localhost:8080',
       '/styles': 'http://localhost:8080',

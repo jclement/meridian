@@ -1,4 +1,4 @@
-module github.com/jclement/mapsrv
+module github.com/jclement/meridian
 
 go 1.27.0
 

@@ -1,0 +1,70 @@
+version: 2
+project_name: meridian
+
+before:
+  hooks:
+    - mise run web:build
+
+builds:
+  - id: meridian
+    main: ./cmd/meridian
+    binary: meridian
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w
+      - -X main.version={{ .Version }}
+      - -X main.commit={{ .ShortCommit }}
+      - -X main.buildDate={{ .Date }}
+
+archives:
+  - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files: [README.md, LICENSE, AGENTS.md, assets/LICENSES.md, assets/fonts/OFL.txt, assets/sprites/LICENSE.txt]
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+signs:
+  - cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args: [sign-blob, "--bundle=${signature}", --yes, "${artifact}"]
+    output: true
+
+dockers_v2:
+  - id: gateway
+    ids: [meridian]
+    dockerfile: docker/Dockerfile
+    images: [ghcr.io/jclement/meridian]
+    tags: ["{{ .Version }}", "{{ if and (not .IsSnapshot) (not .Prerelease) }}latest{{ end }}"]
+    platforms: [linux/amd64, linux/arm64]
+    flags: ["--target=release"]
+    extra_files: [LICENSE, assets/LICENSES.md, assets/fonts/OFL.txt, assets/sprites/LICENSE.txt]
+    labels:
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+  - id: worker
+    ids: [meridian]
+    dockerfile: docker/Dockerfile.worker
+    images: [ghcr.io/jclement/meridian-worker]
+    tags: ["{{ .Version }}", "{{ if and (not .IsSnapshot) (not .Prerelease) }}latest{{ end }}"]
+    platforms: [linux/amd64, linux/arm64]
+    flags: ["--target=release"]
+    extra_files: [LICENSE, assets/LICENSES.md, assets/fonts/OFL.txt, assets/sprites/LICENSE.txt]
+    labels:
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+
+release:
+  github:
+    owner: jclement
+    name: meridian
+  prerelease: auto
+
+changelog:
+  sort: asc

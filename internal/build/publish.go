@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jclement/mapsrv/internal/geo"
-	"github.com/jclement/mapsrv/internal/jobs"
+	"github.com/jclement/meridian/internal/geo"
+	"github.com/jclement/meridian/internal/jobs"
 )
 
 type Publisher struct {

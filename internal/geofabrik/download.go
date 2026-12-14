@@ -32,7 +32,7 @@ func (c *Client) request(ctx context.Context, method, address, etag, modified st
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "mapsrv/1 (Geofabrik extract cache)")
+	req.Header.Set("User-Agent", "meridian/1 (Geofabrik extract cache)")
 	if etag != "" {
 		req.Header.Set("If-None-Match", etag)
 	}

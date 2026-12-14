@@ -1,68 +1,66 @@
 # The tunnel is the production ingress. The services share only the bind-mounted data.
-name: mapsrv
+name: meridian
 services:
   gateway:
-    image: mapsrv:local
+    image: ghcr.io/jclement/meridian:${MERIDIAN_IMAGE_TAG:-edge}
     labels:
       com.centurylinklabs.watchtower.enable: "false"
-    build:
-      context: ${MAPSRV_SRC_DIR:-..}
-      dockerfile: docker/Dockerfile
-      args:
-        VERSION: ${MAPSRV_IMAGE_VERSION:-dev}
+    # Local source builds are available in docker-compose.build.yml.
+    # build:
+    #   context: ${MERIDIAN_SRC_DIR:-..}
+    #   dockerfile: docker/Dockerfile
     restart: unless-stopped
     environment:
-      MAPSRV_ADMIN_PASSWORD: ${MAPSRV_ADMIN_PASSWORD:-}
-      MAPSRV_PUBLIC_URL: ${MAPSRV_PUBLIC_URL:-http://localhost:8080}
-      MAPSRV_LISTEN: ${MAPSRV_LISTEN:-:8080}
-      MAPSRV_DATA_DIR: /data
-      MAPSRV_VALHALLA_URL: ${MAPSRV_VALHALLA_URL:-http://valhalla:8002}
-      MAPSRV_TRUST_CLOUDFLARE: ${MAPSRV_TRUST_CLOUDFLARE:-true}
-      MAPSRV_SESSION_SECRET: ${MAPSRV_SESSION_SECRET:-}
-      MAPSRV_WORKER_THREADS: ${MAPSRV_WORKER_THREADS:-8}
-      MAPSRV_WORKER_JAVA_XMX: ${MAPSRV_WORKER_JAVA_XMX:-16g}
-      MAPSRV_LOG_LEVEL: ${MAPSRV_LOG_LEVEL:-info}
-      TZ: ${TZ:-UTC}
+      MERIDIAN_ADMIN_PASSWORD: ${MERIDIAN_ADMIN_PASSWORD:-}
+      MERIDIAN_PUBLIC_URL: ${MERIDIAN_PUBLIC_URL:-http://localhost:8080}
+      MERIDIAN_LISTEN: ${MERIDIAN_LISTEN:-:8080}
+      MERIDIAN_DATA_DIR: /data
+      MERIDIAN_VALHALLA_URL: ${MERIDIAN_VALHALLA_URL:-http://valhalla:8002}
+      MERIDIAN_TRUST_CLOUDFLARE: ${MERIDIAN_TRUST_CLOUDFLARE:-true}
+      MERIDIAN_SESSION_SECRET: ${MERIDIAN_SESSION_SECRET:-}
+      MERIDIAN_WORKER_THREADS: ${MERIDIAN_WORKER_THREADS:-8}
+      MERIDIAN_WORKER_JAVA_XMX: ${MERIDIAN_WORKER_JAVA_XMX:-16g}
+      MERIDIAN_LOG_LEVEL: ${MERIDIAN_LOG_LEVEL:-info}
+      TZ: ${MERIDIAN_TZ:-UTC}
     volumes:
-      - ${MAPSRV_HOST_DATA_DIR:-./data}:/data
+      - ${MERIDIAN_HOST_DATA_DIR:-./data}:/data
     healthcheck:
-      test: ['CMD-SHELL', 'wget -q -O /dev/null http://127.0.0.1:$${MAPSRV_LISTEN##*:}/healthz']
+      test: ['CMD-SHELL', 'wget -q -O /dev/null http://127.0.0.1:$${MERIDIAN_LISTEN##*:}/healthz']
       interval: 15s
       timeout: 3s
       retries: 4
 
   worker:
-    image: mapsrv-worker:local
+    image: ghcr.io/jclement/meridian-worker:${MERIDIAN_IMAGE_TAG:-edge}
     labels:
       com.centurylinklabs.watchtower.enable: "false"
-    build:
-      context: ${MAPSRV_SRC_DIR:-..}
-      dockerfile: docker/Dockerfile.worker
-      args:
-        VERSION: ${MAPSRV_IMAGE_VERSION:-dev}
+    # Local source builds are available in docker-compose.build.yml.
+    # build:
+    #   context: ${MERIDIAN_SRC_DIR:-..}
+    #   dockerfile: docker/Dockerfile.worker
     restart: unless-stopped
-    mem_limit: ${MAPSRV_WORKER_MEMORY_LIMIT:-22g}
+    mem_limit: ${MERIDIAN_WORKER_MEMORY_LIMIT:-22g}
     environment:
-      MAPSRV_WORKER_MEMORY_LIMIT: ${MAPSRV_WORKER_MEMORY_LIMIT:-22g}
-      MAPSRV_DATA_DIR: /data
-      MAPSRV_WORKER_THREADS: ${MAPSRV_WORKER_THREADS:-8}
-      MAPSRV_WORKER_JAVA_XMX: ${MAPSRV_WORKER_JAVA_XMX:-16g}
-      MAPSRV_LOG_LEVEL: ${MAPSRV_LOG_LEVEL:-info}
-      TZ: ${TZ:-UTC}
+      MERIDIAN_WORKER_MEMORY_LIMIT: ${MERIDIAN_WORKER_MEMORY_LIMIT:-22g}
+      MERIDIAN_DATA_DIR: /data
+      MERIDIAN_WORKER_THREADS: ${MERIDIAN_WORKER_THREADS:-8}
+      MERIDIAN_WORKER_JAVA_XMX: ${MERIDIAN_WORKER_JAVA_XMX:-16g}
+      MERIDIAN_LOG_LEVEL: ${MERIDIAN_LOG_LEVEL:-info}
+      TZ: ${MERIDIAN_TZ:-UTC}
     volumes:
-      - ${MAPSRV_HOST_DATA_DIR:-./data}:/data
+      - ${MERIDIAN_HOST_DATA_DIR:-./data}:/data
 
   valhalla:
     image: ghcr.io/valhalla/valhalla:3.9.3
     labels:
       com.centurylinklabs.watchtower.enable: "false"
     restart: unless-stopped
-    entrypoint: ["/bin/sh", "/opt/mapsrv/valhalla-entrypoint"]
+    entrypoint: ["/bin/sh", "/opt/meridian/valhalla-entrypoint"]
     environment:
-      MAPSRV_VALHALLA_THREADS: ${MAPSRV_VALHALLA_THREADS:-8}
+      MERIDIAN_VALHALLA_THREADS: ${MERIDIAN_VALHALLA_THREADS:-8}
     volumes:
-      - ${MAPSRV_HOST_DATA_DIR:-./data}:/data:ro
-      - ./valhalla-entrypoint:/opt/mapsrv/valhalla-entrypoint:ro
+      - ${MERIDIAN_HOST_DATA_DIR:-./data}:/data:ro
+      - ./valhalla-entrypoint:/opt/meridian/valhalla-entrypoint:ro
 
   tunnel:
     image: cloudflare/cloudflared:2026.12.0
@@ -72,6 +70,6 @@ services:
     restart: unless-stopped
     command: [tunnel, --no-autoupdate, run]
     environment:
-      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+      TUNNEL_TOKEN: ${MERIDIAN_TUNNEL_TOKEN:-}
 
   # Photon can be added on the same internal network when geocoding is enabled.

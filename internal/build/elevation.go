@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jclement/mapsrv/internal/geo"
-	"github.com/jclement/mapsrv/internal/geofabrik"
+	"github.com/jclement/meridian/internal/geo"
+	"github.com/jclement/meridian/internal/geofabrik"
 )
 
 const (

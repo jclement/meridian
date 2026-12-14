@@ -13,19 +13,19 @@ import (
 func (cfg Config) ValidateWorkerMemory() error {
 	heap, err := memoryBytes(cfg.WorkerJavaHeap)
 	if err != nil {
-		return fmt.Errorf("MAPSRV_WORKER_JAVA_XMX: %w", err)
+		return fmt.Errorf("MERIDIAN_WORKER_JAVA_XMX: %w", err)
 	}
-	raw := os.Getenv("MAPSRV_WORKER_MEMORY_LIMIT")
+	raw := os.Getenv("MERIDIAN_WORKER_MEMORY_LIMIT")
 	if raw == "" {
 		return nil
 	}
 	limit, err := memoryBytes(raw)
 	if err != nil {
-		return fmt.Errorf("MAPSRV_WORKER_MEMORY_LIMIT: %w", err)
+		return fmt.Errorf("MERIDIAN_WORKER_MEMORY_LIMIT: %w", err)
 	}
 	headroom := max(uint64(256<<20), limit/10)
 	if limit <= headroom || heap > limit-headroom {
-		return fmt.Errorf("MAPSRV_WORKER_JAVA_XMX (%s) exceeds the worker memory available for Java within MAPSRV_WORKER_MEMORY_LIMIT (%s)", cfg.WorkerJavaHeap, raw)
+		return fmt.Errorf("MERIDIAN_WORKER_JAVA_XMX (%s) exceeds the worker memory available for Java within MERIDIAN_WORKER_MEMORY_LIMIT (%s)", cfg.WorkerJavaHeap, raw)
 	}
 	return nil
 }

@@ -7,16 +7,16 @@ if ! docker info --format '{{.ServerVersion}}' >/dev/null 2>&1; then
 fi
 
 root=$(pwd)
-scratch=$(mktemp -d "${TMPDIR:-/tmp}/mapsrv-e2e.XXXXXX")
-project="mapsrv-e2e-$(basename "$scratch" | tr '[:upper:]' '[:lower:]' | cut -d. -f2)"
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/meridian-e2e.XXXXXX")
+project="meridian-e2e-$(basename "$scratch" | tr '[:upper:]' '[:lower:]' | cut -d. -f2)"
 mkdir -p "$root/data"
-export MAPSRV_HOST_DATA_DIR=$(mktemp -d "$root/data/e2e-XXXXXX")
+export MERIDIAN_HOST_DATA_DIR=$(mktemp -d "$root/data/e2e-XXXXXX")
 port=$(node -e 'const server=require("node:net").createServer(); server.listen(0,"127.0.0.1",()=>{console.log(server.address().port);server.close()})')
-export MAPSRV_ADMIN_PASSWORD=$(openssl rand -hex 24)
-export MAPSRV_WORKER_THREADS=2 MAPSRV_WORKER_JAVA_XMX=2g MAPSRV_VALHALLA_THREADS=2
-export MAPSRV_TRUST_CLOUDFLARE=false MAPSRV_WORKER_MEMORY_LIMIT=5g MAPSRV_SRC_DIR="$root"
-export MAPSRV_PUBLIC_URL="http://127.0.0.1:$port"
-mkdir -p "$MAPSRV_HOST_DATA_DIR"
+export MERIDIAN_ADMIN_PASSWORD=$(openssl rand -hex 24)
+export MERIDIAN_WORKER_THREADS=2 MERIDIAN_WORKER_JAVA_XMX=2g MERIDIAN_VALHALLA_THREADS=2
+export MERIDIAN_TRUST_CLOUDFLARE=false MERIDIAN_WORKER_MEMORY_LIMIT=5g MERIDIAN_SRC_DIR="$root"
+export MERIDIAN_PUBLIC_URL="http://127.0.0.1:$port"
+mkdir -p "$MERIDIAN_HOST_DATA_DIR"
 cat > "$scratch/loopback.yml" <<YAML
 services:
   gateway:
@@ -27,17 +27,17 @@ services:
 YAML
 compose() {
   docker compose --project-name "$project" --parallel 1 --env-file "$root/deploy/.env.sample" \
-    -f "$root/deploy/docker-compose.yml" -f "$scratch/loopback.yml" "$@"
+    -f "$root/deploy/docker-compose.yml" -f "$root/deploy/docker-compose.build.yml" -f "$scratch/loopback.yml" "$@"
 }
 cleanup() {
   result=$?
   if [ "$result" -ne 0 ]; then
     compose logs --no-color > "$scratch/compose.log" 2>&1 || true
-    find "$MAPSRV_HOST_DATA_DIR/builds" -name job.log -print -exec tail -n 18 {} \; 2>/dev/null || true
-    printf 'E2E failed. Local logs are in %s and test data is in %s\n' "$scratch" "$MAPSRV_HOST_DATA_DIR"
+    find "$MERIDIAN_HOST_DATA_DIR/builds" -name job.log -print -exec tail -n 18 {} \; 2>/dev/null || true
+    printf 'E2E failed. Local logs are in %s and test data is in %s\n' "$scratch" "$MERIDIAN_HOST_DATA_DIR"
   fi
   compose down --timeout 10 >/dev/null 2>&1 || true
-  if [ "$result" -eq 0 ]; then rm -rf "$scratch" "$MAPSRV_HOST_DATA_DIR"; fi
+  if [ "$result" -eq 0 ]; then rm -rf "$scratch" "$MERIDIAN_HOST_DATA_DIR"; fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -49,7 +49,7 @@ request() {
 wait_health() {
   path=$1
   attempts=0
-  until curl -fsS --max-time 4 "$MAPSRV_PUBLIC_URL/$path" >/dev/null; do
+  until curl -fsS --max-time 4 "$MERIDIAN_PUBLIC_URL/$path" >/dev/null; do
     attempts=$((attempts+1))
     if [ "$attempts" -ge 30 ]; then return 1; fi
     sleep 2
@@ -58,11 +58,11 @@ wait_health() {
 operator() { request -b "$scratch/cookies" "$@"; }
 build_dataset() {
   name=$1
-  job=$(operator -X POST "$MAPSRV_PUBLIC_URL/admin/api/datasets/$name/build" | jq -er '.id')
+  job=$(operator -X POST "$MERIDIAN_PUBLIC_URL/admin/api/datasets/$name/build" | jq -er '.id')
   printf 'Building %s in job %s\n' "$name" "$job"
   attempts=0
   while [ "$attempts" -lt 240 ]; do
-    response=$(operator "$MAPSRV_PUBLIC_URL/admin/api/jobs" | jq -ec --argjson id "$job" '.[] | select(.id==$id)')
+    response=$(operator "$MERIDIAN_PUBLIC_URL/admin/api/jobs" | jq -ec --argjson id "$job" '.[] | select(.id==$id)')
     state=$(printf '%s' "$response" | jq -r '.state')
     case "$state" in
       succeeded) printf '%s\n' "$response" | jq -r '.message'; return 0 ;;
@@ -78,23 +78,23 @@ build_dataset() {
 compose build gateway worker
 compose up -d gateway valhalla
 wait_health healthz
-jq -nc --arg password "$MAPSRV_ADMIN_PASSWORD" '{username:"admin",password:$password}' |
-  request -c "$scratch/cookies" -H 'Content-Type: application/json' --data-binary @- "$MAPSRV_PUBLIC_URL/admin/api/login" >/dev/null
-operator -X PUT -H 'Content-Type: application/json' -d '{"ids":["monaco"]}' "$MAPSRV_PUBLIC_URL/admin/api/coverage" | jq -e '.ids == ["monaco"]'
-key=$(compose exec -T gateway mapsrv admin create-key --name tiny-extract --groups tiles,routing,elevation)
+jq -nc --arg password "$MERIDIAN_ADMIN_PASSWORD" '{username:"admin",password:$password}' |
+  request -c "$scratch/cookies" -H 'Content-Type: application/json' --data-binary @- "$MERIDIAN_PUBLIC_URL/admin/api/login" >/dev/null
+operator -X PUT -H 'Content-Type: application/json' -d '{"ids":["monaco"]}' "$MERIDIAN_PUBLIC_URL/admin/api/coverage" | jq -e '.ids == ["monaco"]'
+key=$(compose exec -T gateway meridian admin create-key --name tiny-extract --groups tiles,routing,elevation)
 compose up -d worker
 for dataset in elevation basemap routing; do build_dataset "$dataset"; done
 wait_health readyz
-operator "$MAPSRV_PUBLIC_URL/admin/api/datasets" | jq -c 'map({name, bytes: .current.bytes, duration_seconds: .current.duration_seconds})'
-request -H "Authorization: Bearer $key" "$MAPSRV_PUBLIC_URL/tiles/basemap.json" | jq -e '.tilejson=="3.0.0" and (.coverage.coordinates | length)>0'
-request -H "Authorization: Bearer $key" "$MAPSRV_PUBLIC_URL/tiles/basemap/0/0/0.mvt" -o "$scratch/sample.mvt"
+operator "$MERIDIAN_PUBLIC_URL/admin/api/datasets" | jq -c 'map({name, bytes: .current.bytes, duration_seconds: .current.duration_seconds})'
+request -H "Authorization: Bearer $key" "$MERIDIAN_PUBLIC_URL/tiles/basemap.json" | jq -e '.tilejson=="3.0.0" and (.coverage.coordinates | length)>0'
+request -H "Authorization: Bearer $key" "$MERIDIAN_PUBLIC_URL/tiles/basemap/0/0/0.mvt" -o "$scratch/sample.mvt"
 test -s "$scratch/sample.mvt"
-request -H "Authorization: Bearer $key" "$MAPSRV_PUBLIC_URL/tiles/terrain.json" | jq -e '.encoding=="mapbox" and (.coverage.coordinates | length)>0'
-status=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" "$MAPSRV_PUBLIC_URL/tiles/terrain/11/0/0.webp")
+request -H "Authorization: Bearer $key" "$MERIDIAN_PUBLIC_URL/tiles/terrain.json" | jq -e '.encoding=="mapbox" and (.coverage.coordinates | length)>0'
+status=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" "$MERIDIAN_PUBLIC_URL/tiles/terrain/11/0/0.webp")
 test "$status" = 404
-request -D "$scratch/headers" -H "Authorization: Bearer $key" "$MAPSRV_PUBLIC_URL/tiles/basemap.json" -o /dev/null
+request -D "$scratch/headers" -H "Authorization: Bearer $key" "$MERIDIAN_PUBLIC_URL/tiles/basemap.json" -o /dev/null
 grep -iq '^Access-Control-Allow-Origin: \*' "$scratch/headers"
-request -H "Authorization: Bearer $key" "$MAPSRV_PUBLIC_URL/osrm/route/v1/walking/7.4201,43.7339;7.4231,43.7369?steps=true&overview=full&geometries=polyline6" | jq -e '.code=="Ok" and (.routes|length)>0'
-request -H "Authorization: Bearer $key" "$MAPSRV_PUBLIC_URL/elevation/v1/point?lat=43.7339&lon=7.4201" | jq -e '(.elevation_m|type)=="number"'
-request "$MAPSRV_PUBLIC_URL/admin/" | grep -q '<title>mapsrv</title>'
+request -H "Authorization: Bearer $key" "$MERIDIAN_PUBLIC_URL/osrm/route/v1/walking/7.4201,43.7339;7.4231,43.7369?steps=true&overview=full&geometries=polyline6" | jq -e '.code=="Ok" and (.routes|length)>0'
+request -H "Authorization: Bearer $key" "$MERIDIAN_PUBLIC_URL/elevation/v1/point?lat=43.7339&lon=7.4201" | jq -e '(.elevation_m|type)=="number"'
+request "$MERIDIAN_PUBLIC_URL/admin/" | grep -q '<title>meridian</title>'
 printf 'Tiny-extract e2e passed.\n'

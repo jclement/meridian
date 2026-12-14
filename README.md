@@ -1,52 +1,31 @@
-# mapsrv
+# meridian
 
 Self-hosted OpenMapTiles vector tiles, Valhalla routing and Copernicus elevation, with API
 keys and an operator console for usage, coverage and dataset refreshes.
 
-## Quick start
+## Docker Compose quick start
 
-Install [mise](https://mise.jdx.dev/) and have the `heavy` build launcher on your path.
-Copy `deploy/.env.sample` to `.env`, set `MAPSRV_ADMIN_PASSWORD` to at least 16
-characters and set `MAPSRV_TRUST_CLOUDFLARE=false` for the local listener.
-
-```sh
-mise trust
-mise run setup
-mise run dev
-```
-
-Sign in at `http://localhost:8080/admin/` as `admin`. Use the API keys page to create a key,
-or provision one in the same database from a terminal:
-
-```sh
-MAPSRV_DATA_DIR=./data mise exec -- ./bin/mapsrv admin create-key --name local --groups tiles,routing,elevation
-```
-
-The gateway starts with an empty data directory. Build datasets through the Docker worker.
-See [AGENTS.md](AGENTS.md) for client examples and [DESIGN.md](DESIGN.md) for architecture.
-
-## Deploy with Docker Compose
-
-1. Keep the stack files together. With the repository layout, run Compose from `deploy/`.
-   For a standalone stack directory, place the source checkout in `./src` and set
-   `MAPSRV_SRC_DIR=./src`. Keep the Compose file and `valhalla-entrypoint` beside `.env`.
-2. Copy `.env.sample` to `.env` and restrict it to the operator. Set a password of at least
-   16 characters and set `MAPSRV_PUBLIC_URL` to your HTTPS hostname. Set `TZ` for the
-   monthly refresh schedule if the stack should use a timezone other than UTC.
-3. Create a Cloudflare tunnel and assign its HTTPS hostname to `http://gateway:8080`.
-   Set `TUNNEL_TOKEN` in `.env`. The tunnel starts once the gateway is healthy.
-4. Build the local images and start the stack.
+Use the stack files in [deploy](deploy). Copy `.env.sample` to `.env` and restrict access to
+that file. Set `MERIDIAN_ADMIN_PASSWORD` to at least 16 characters and
+`MERIDIAN_PUBLIC_URL` to your HTTPS hostname. In Cloudflare, point the tunnel's public
+hostname at `http://gateway:8080` and put the connector token in
+`MERIDIAN_TUNNEL_TOKEN`.
 
 ```sh
 cd deploy
 docker compose config --quiet
-heavy docker compose --parallel 1 build gateway worker
+docker compose pull
 docker compose up -d
 ```
 
+The gateway and worker images come from GHCR. Compose uses `edge` by default, published
+on pushes to `main`. Set `MERIDIAN_IMAGE_TAG` to a release version such as `0.1.0` to pin
+both images. The first publication owner must make both GHCR packages public to enable
+anonymous pulls. [GHCR package visibility](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
+
 **Trust Cloudflare headers only while the gateway publishes no host port.** The deploy stack
-sets `MAPSRV_TRUST_CLOUDFLARE=true`. For loopback debugging, set it to `false`, set
-`MAPSRV_PUBLIC_URL` to the loopback HTTP address, and start only `gateway worker valhalla`
+sets `MERIDIAN_TRUST_CLOUDFLARE=true`. For loopback debugging, set it to `false`, set
+`MERIDIAN_PUBLIC_URL` to the loopback HTTP address, and start only `gateway worker valhalla`
 with your port override.
 
 Choose coverage in the **Coverage** page before building. The initial selection is North
@@ -60,9 +39,42 @@ bypass shared caching for requests using authorization headers, and respect the 
 private and no-store directives. Changes made in the local admin UI invalidate the gateway
 cache immediately. Already-cached URL-keyed tiles can remain available for their TTL.
 
-### Operating the stack
+## Sizing
 
-The shared `./data` bind mount holds `mapsrv.db` and its WAL, downloaded inputs in
+For North America, plan for 8–16 vCPUs, 32 GiB RAM, and a 500 GB NVMe volume. Dataset storage
+is estimated at 80–120 GB in steady state and 250–300 GB during a refresh. These are planning
+estimates. The [design](DESIGN.md#measured-monaco-smoke-build) records measured results for
+the much smaller Monaco integration build. The default worker limit is 22 GiB and the
+Planetiler heap is 16 GiB.
+
+## Map and elevation attribution
+
+Show **© OpenStreetMap contributors** on maps, and **© OpenMapTiles** when using the bundled
+styles. Attribute elevation and terrain as **Copernicus DEM © DLR / Airbus, provided under
+COPERNICUS by the European Union and ESA**. Keep the MapLibre attribution control enabled.
+The [API guide](AGENTS.md) gives client integration examples, and [asset notices](assets/LICENSES.md)
+cover redistribution.
+
+## Local development
+
+Install [mise](https://mise.jdx.dev/) and put the `heavy` build launcher on your path.
+Copy `deploy/.env.sample` to the repository root as `.env`, set a development admin
+password, and set `MERIDIAN_TRUST_CLOUDFLARE=false`.
+
+```sh
+mise trust
+mise run setup
+mise run dev
+```
+
+Sign in at `http://localhost:8080/admin/` as `admin`. To build the Compose images locally,
+run `mise run docker:build`. Use `deploy/docker-compose.build.yml` as an override when
+starting the stack with those images. If you keep the source under the stack directory
+in `./src`, set `MERIDIAN_SRC_DIR=./src`.
+
+## Operating the stack
+
+The shared `./data` bind mount holds `meridian.db` and its WAL, downloaded inputs in
 `sources/`, live and previous generations in `tiles/`, `elevation/`, and `valhalla/`,
 and build scratch and logs in `builds/`. Keep this mount on one local filesystem so
 generation renames stay atomic.
@@ -73,11 +85,13 @@ If `/healthz` responds and `/readyz` returns 503, check the dataset status and V
 
 Back up `./data` with the gateway and worker stopped so the SQLite WAL and generation
 pointers form a consistent snapshot. Keep a copy off the host and store the tunnel token
-and admin password separately. Before deploying an update, keep the current image tags
-and a backup, check out the intended revision in the source directory, rebuild the local
-images and recreate the services. The gateway, worker and Valhalla opt out of Watchtower.
+and admin password separately. Before deploying an update, record the current image tag and take a backup. Set the new
+`MERIDIAN_IMAGE_TAG`, pull both images, and recreate the services. The gateway, worker and Valhalla opt out of Watchtower.
 If you lose the admin password, set a new one in `.env` and recreate the gateway. This
-invalidates the existing admin cookies.
+invalidates the existing admin cookies. When upgrading a pre-release installation from
+before the rename, stop the stack and back up the data directory before renaming the old
+SQLite database to `meridian.db` along with any matching WAL and SHM files. Update the
+environment names and issue fresh `mrd_` keys for clients.
 
 Failed sign-ins are capped at five per IP and 30 globally per minute. Repeated failed
 attempts from several IPs can temporarily block a legitimate admin login. The admin
@@ -88,26 +102,26 @@ admin browser.
 
 | Environment variable | Default | Purpose |
 |---|---|---|
-| `MAPSRV_ADMIN_PASSWORD` | Required for serve, 16+ characters | Password for the `admin` account |
-| `MAPSRV_PUBLIC_URL` | `http://localhost:8080` | Client-visible URL for generated asset links and admin origin |
-| `MAPSRV_LISTEN` | `:8080` | Gateway listen address |
-| `MAPSRV_DATA_DIR` | `/data` | State directory in the process. Local dev uses `./data` |
-| `MAPSRV_VALHALLA_URL` | `http://valhalla:8002` | Valhalla upstream |
-| `MAPSRV_TRUST_CLOUDFLARE` | `true` in Compose, `false` in the binary | Trust Cloudflare client IP and country headers |
-| `MAPSRV_SESSION_SECRET` | Generated in SQLite | Optional admin cookie signing secret |
-| `MAPSRV_WORKER_THREADS` | `8` | Worker tool concurrency |
-| `MAPSRV_WORKER_JAVA_XMX` | `16g` | Planetiler Java heap, with headroom under the worker limit |
-| `MAPSRV_WORKER_MEMORY_LIMIT` | `22g` in Compose | Worker container memory cap |
-| `MAPSRV_LOG_LEVEL` | `info` | Structured log level |
-| `MAPSRV_HOST_DATA_DIR` | `./data` relative to `deploy/` | Compose bind-mount source |
-| `MAPSRV_SRC_DIR` | `..` | Source checkout relative to the Compose file |
-| `MAPSRV_VALHALLA_THREADS` | `8` | Valhalla service worker count in Compose |
-| `MAPSRV_IMAGE_VERSION` | `dev` | Version embedded by Compose image builds |
-| `TZ` | `UTC` in Compose | Timezone for cron schedules |
-| `TUNNEL_TOKEN` | Empty | Cloudflare token for the `tunnel` service |
-| `VERSION`, `COMMIT`, `BUILD_DATE` | Derived from Git and the clock | Optional binary build metadata overrides |
-| `MAPSRV_ADMIN_DEV_UPSTREAM` | `http://localhost:8080` | Gateway origin for Vite's development proxy |
-| `MAPSRV_BROWSER_TEST_DATA` | Temporary directory | Override the Chromium smoke test's disposable DB path |
+| `MERIDIAN_ADMIN_PASSWORD` | Required for serve, 16+ characters | Password for the `admin` account |
+| `MERIDIAN_PUBLIC_URL` | `http://localhost:8080` | Client-visible URL for generated asset links and admin origin |
+| `MERIDIAN_LISTEN` | `:8080` | Gateway listen address |
+| `MERIDIAN_DATA_DIR` | `/data` | State directory in the process. Local dev uses `./data` |
+| `MERIDIAN_VALHALLA_URL` | `http://valhalla:8002` | Valhalla upstream |
+| `MERIDIAN_TRUST_CLOUDFLARE` | `true` in Compose, `false` in the binary | Trust Cloudflare client IP and country headers |
+| `MERIDIAN_SESSION_SECRET` | Generated in SQLite | Optional admin cookie signing secret |
+| `MERIDIAN_WORKER_THREADS` | `8` | Worker tool concurrency |
+| `MERIDIAN_WORKER_JAVA_XMX` | `16g` | Planetiler Java heap, with headroom under the worker limit |
+| `MERIDIAN_WORKER_MEMORY_LIMIT` | `22g` in Compose | Worker container memory cap |
+| `MERIDIAN_LOG_LEVEL` | `info` | Structured log level |
+| `MERIDIAN_HOST_DATA_DIR` | `./data` relative to `deploy/` | Compose bind-mount source |
+| `MERIDIAN_SRC_DIR` | `..` | Source checkout relative to the Compose file |
+| `MERIDIAN_VALHALLA_THREADS` | `8` | Valhalla service worker count in Compose |
+| `MERIDIAN_IMAGE_TAG` | `edge` | GHCR tag for both images |
+| `MERIDIAN_TZ` | `UTC` in Compose | Timezone for cron schedules |
+| `MERIDIAN_TUNNEL_TOKEN` | Empty | Cloudflare token for the `tunnel` service |
+| `MERIDIAN_BUILD_VERSION`, `MERIDIAN_BUILD_COMMIT`, `MERIDIAN_BUILD_DATE` | Derived from Git and the clock for local binary builds | Optional build metadata overrides |
+| `MERIDIAN_ADMIN_DEV_UPSTREAM` | `http://localhost:8080` | Gateway origin for Vite's development proxy |
+| `MERIDIAN_BROWSER_TEST_DATA` | Temporary directory | Override the Chromium smoke test's disposable DB path |
 
 Policies, schedules, coverage, service limits and retention settings live in SQLite and are
 editable from the console. Routing service limits apply with the next routing build.
@@ -125,8 +139,8 @@ editable from the console. Routing service limits apply with the next routing bu
 | `web:check` | Run the TypeScript typecheck and Vitest tests |
 | `web:e2e` | Exercise the embedded console in Chromium |
 | `check` | Lint, test, typecheck and build |
-| `build` | Build `bin/mapsrv` |
-| `snapshot` | Build a versioned binary in `dist` |
+| `build` | Build `bin/meridian` |
+| `snapshot` | Produce unpublished GoReleaser archives in `dist` and local images when Docker is available |
 | `docker:build` | Build local gateway and worker Docker images |
 | `test:e2e` | Build Monaco through the Docker worker and fetch one result per API group |
 | `dev:reset` | Remove local dev data and build artifacts after confirmation |

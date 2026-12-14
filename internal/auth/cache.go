@@ -78,7 +78,7 @@ func (a *Access) policy(r *http.Request) (Policy, error) {
 }
 
 func (a *Access) key(r *http.Request, token string) (Key, error) {
-	if len(token) != 36 || !strings.HasPrefix(token, "msk_") {
+	if len(token) != 36 || !strings.HasPrefix(token, "mrd_") {
 		return Key{}, sql.ErrNoRows
 	}
 	hash := sha256.Sum256([]byte(token))

@@ -1,4 +1,4 @@
-# mapsrv — design
+# meridian — design
 
 A self-hosted map backend for Jeff's other apps: vector tiles, turn-by-turn routing and
 elevation, behind API keys, with an admin UI that shows usage and runs data refreshes.
@@ -12,7 +12,7 @@ record why here.
 ## 1. Decisions (made with Jeff, 2026-12-14)
 
 1. **Vector tiles only.** No server-side raster rendering. Clients use MapLibre GL (web) or a
-   MapLibre/Mapbox mobile SDK. mapsrv therefore must also serve what a vector client needs:
+   MapLibre/Mapbox mobile SDK. meridian therefore must also serve what a vector client needs:
    style JSON, glyphs (fonts) and sprites. Raster can be added later as a sidecar.
 2. **No geocoding in v1.** Leave a clean seam (a `geocode` endpoint group in the access
    policy, a slot in compose) so Photon can be added later.
@@ -21,9 +21,9 @@ record why here.
 4. **Elevation: Copernicus GLO-90 (90 m).** Used three ways: Valhalla's elevation data (route
    grades, `/height`), a raster-DEM terrain tileset for hillshade/3D, and a point/line
    elevation API.
-5. **Go** for everything we write: one module, one binary with subcommands (`mapsrv serve`,
-   `mapsrv worker`, `mapsrv admin …`). SQLite via `modernc.org/sqlite` (CGO off).
-6. **Admin auth:** username `admin`, password from `MAPSRV_ADMIN_PASSWORD`. No users table.
+5. **Go** for everything we write: one module, one binary with subcommands (`meridian serve`,
+   `meridian worker`, `meridian admin …`). SQLite via `modernc.org/sqlite` (CGO off).
+6. **Admin auth:** username `admin`, password from `MERIDIAN_ADMIN_PASSWORD`. No users table.
 7. **Docker Compose**, behind a Cloudflare tunnel (cloudflared runs in the stack). No ports
    published to the internet by default.
 8. **Standards-compatible APIs** wherever a standard exists (XYZ tiles, TileJSON 3.0,
@@ -38,14 +38,14 @@ record why here.
                          │  tunnel
 ┌────────────────────────┼─────────────────────────────────────────────┐
 │ compose                ▼                                             │
-│  cloudflared ──► mapsrv serve (:8080)                                │
+│  cloudflared ──► meridian serve (:8080)                                │
 │                   ├─ /tiles, /styles, /fonts, /sprites  ◄─ PMTiles   │
 │                   ├─ /route, /valhalla/*, /osrm/*  ──► valhalla:8002 │
 │                   ├─ /elevation, /api/v1/lookup    ──► valhalla:8002 │
 │                   ├─ /admin (embedded SPA) + /admin/api              │
-│                   └─ SQLite /data/mapsrv.db (keys, stats, jobs)      │
+│                   └─ SQLite /data/meridian.db (keys, stats, jobs)      │
 │                                                                      │
-│  mapsrv worker   ── polls jobs table, builds datasets into /data     │
+│  meridian worker   ── polls jobs table, builds datasets into /data     │
 │                     (planetiler, osmium, valhalla_build_*, gdal)     │
 │                                                                      │
 │  valhalla        ── valhalla_service on /data/valhalla/current,      │
@@ -54,11 +54,11 @@ record why here.
                      shared volume: ./data  (bind mount)
 ```
 
-- **`mapsrv serve`** (local image `mapsrv:local`, Alpine): all public HTTP,
+- **`meridian serve`** (image `ghcr.io/jclement/meridian`, Alpine): all public HTTP,
   auth, rate limiting, stats, admin UI. Reads PMTiles directly with
   `github.com/protomaps/go-pmtiles` (no tile server process). Reverse-proxies routing and
   elevation to Valhalla.
-- **`mapsrv worker`** (local image `mapsrv-worker:local`, based on the official
+- **`meridian worker`** (image `ghcr.io/jclement/meridian-worker`, based on the official
   Valhalla image plus a JRE + Planetiler jar, `osmium-tool`, GDAL, `pmtiles` CLI): long-lived,
   polls the `jobs` table, runs builds. It never serves traffic. Keeping heavy tools out of the
   serve image keeps the internet-facing container small.
@@ -74,7 +74,7 @@ record why here.
 
 ```
 data/
-  mapsrv.db                       SQLite (WAL)
+  meridian.db                       SQLite (WAL)
   sources/                        downloaded inputs (cache, reusable between builds)
     osm/<extract>.osm.pbf
     dem/copernicus-90/<tile>.tif
@@ -146,7 +146,7 @@ and previous graphs, which already occupy disk.
 
 ## 5. Public HTTP API
 
-All paths are under the public base URL (`MAPSRV_PUBLIC_URL`, e.g. `https://maps.example.com`).
+All paths are under the public base URL (`MERIDIAN_PUBLIC_URL`, e.g. `https://maps.example.com`).
 Every endpoint group has an access policy (§6). CORS is enabled for allowed origins.
 
 ### Tiles (group `tiles`)
@@ -183,7 +183,7 @@ Every endpoint group has an access policy (§6). CORS is enabled for allowed ori
   `format=osrm`, return Valhalla's OSRM-shaped JSON. Enough for OSRM clients and
   MapLibre Navigation / Ferrostar-style SDKs.
 - Guard rails: configurable max locations, max route distance, max isochrone contours/time
-  (Valhalla's own `service_limits` in its config, set from mapsrv config).
+  (Valhalla's own `service_limits` in its config, set from meridian config).
 
 ### Elevation (group `elevation`)
 - `GET /elevation/v1/point?lat=&lon=` → `{ "lat", "lon", "elevation_m" }`.
@@ -211,7 +211,7 @@ JSON `{ "error": { "code": "…", "message": "…" } }` with proper status codes
 - **Endpoint groups:** `tiles`, `routing`, `elevation` (and reserved `geocode`). Each has a
   policy: `public` (no key needed; a key, if given, is still counted against) or `key`.
   Defaults: all `key`. Set in the admin UI; stored in SQLite.
-- **API keys:** format `msk_` + 32 random base62 chars. Only a SHA-256 hash and an 8-char
+- **API keys:** format `mrd_` + 32 random base62 chars. Only a SHA-256 hash and an 8-char
   prefix are stored; the full key is shown once at creation. Fields: name, note, groups
   allowed, allowed origins (exact or `*.example.com`; empty = any; checked against `Origin`
   then `Referer`), rate limit (requests/minute, default 600 for tiles-heavy use), enabled,
@@ -220,7 +220,7 @@ JSON `{ "error": { "code": "…", "message": "…" } }` with proper status codes
   makes style/tile URLs work in browsers.
 - **Rate limiting:** in-memory token bucket per key, and per client IP for public access
   (configurable, default 1200/min). Client IP from `CF-Connecting-IP` only when
-  `MAPSRV_TRUST_CLOUDFLARE=true`, else the socket address.
+  `MERIDIAN_TRUST_CLOUDFLARE=true`, else the socket address.
 - **Cache caveat (document it):** Cloudflare caches tile responses by full URL including the
   key, so revoking a key does not purge copies already at the edge until `max-age` expires.
 
@@ -248,9 +248,9 @@ data age, size, next scheduled refresh).
 
 - At `/admin`, a React + Vite + Tailwind v4 SPA embedded with `//go:embed` (house style: dense,
   good-looking; see Jeff's `web-apps` conventions). JSON API under `/admin/api/*`.
-- Login form → `admin` + `MAPSRV_ADMIN_PASSWORD` (constant-time compare), signed session
+- Login form → `admin` + `MERIDIAN_ADMIN_PASSWORD` (constant-time compare), signed session
   cookie (`HttpOnly`, `Secure` when the public URL is https, `SameSite=Strict`), 7-day
-  expiry, signing key from `MAPSRV_SESSION_SECRET` (generated and persisted in the DB if
+  expiry, signing key from `MERIDIAN_SESSION_SECRET` (generated and persisted in the DB if
   unset). The password must contain at least 16 characters. Failed-login throttling applies
   per IP and across all clients. Signing out advances a persisted session generation and
   invalidates all existing admin cookies.
@@ -259,26 +259,28 @@ data age, size, next scheduled refresh).
   download size and estimated disk/RAM for the selection), **API keys** (create/edit/disable,
   per-key usage sparkline), **Access** (per-group public/key policy, rate limits, CORS),
   **System** (disk free per data dir, memory, Valhalla status, versions, config summary).
-- `mapsrv admin create-key --name … --groups tiles,routing` CLI for scripting.
+- `meridian admin create-key --name … --groups tiles,routing` CLI for scripting.
 
 ## 9. Configuration (environment)
 
 | Var | Default | Notes |
 |---|---|---|
-| `MAPSRV_ADMIN_PASSWORD` | — (required) | admin login |
-| `MAPSRV_PUBLIC_URL` | `http://localhost:8080` | used in TileJSON, styles, AGENTS.md |
-| `MAPSRV_LISTEN` | `:8080` | |
-| `MAPSRV_DATA_DIR` | `/data` | |
-| `MAPSRV_VALHALLA_URL` | `http://valhalla:8002` | |
-| `MAPSRV_TRUST_CLOUDFLARE` | `true` in Compose, `false` otherwise | trust Cloudflare headers on the private Compose network |
-| `MAPSRV_SESSION_SECRET` | generated | |
-| `MAPSRV_WORKER_THREADS` | `8` | passed to builders |
-| `MAPSRV_WORKER_MEMORY_LIMIT` | `22g` in Compose | worker memory cap |
-| `MAPSRV_VALHALLA_THREADS` | `8` | serving threads in Compose |
-| `MAPSRV_SRC_DIR` | `..` | local build context, relative to the Compose file |
-| `MAPSRV_WORKER_JAVA_XMX` | `16g` | Planetiler heap |
-| `MAPSRV_LOG_LEVEL` | `info` | `slog` JSON logs |
-| `TUNNEL_TOKEN` | — | cloudflared (compose only) |
+| `MERIDIAN_ADMIN_PASSWORD` | — (required) | admin login |
+| `MERIDIAN_PUBLIC_URL` | `http://localhost:8080` | used in TileJSON, styles, AGENTS.md |
+| `MERIDIAN_LISTEN` | `:8080` | |
+| `MERIDIAN_DATA_DIR` | `/data` | |
+| `MERIDIAN_VALHALLA_URL` | `http://valhalla:8002` | |
+| `MERIDIAN_TRUST_CLOUDFLARE` | `true` in Compose, `false` otherwise | trust Cloudflare headers on the private Compose network |
+| `MERIDIAN_SESSION_SECRET` | generated | |
+| `MERIDIAN_WORKER_THREADS` | `8` | passed to builders |
+| `MERIDIAN_WORKER_MEMORY_LIMIT` | `22g` in Compose | worker memory cap |
+| `MERIDIAN_VALHALLA_THREADS` | `8` | serving threads in Compose |
+| `MERIDIAN_SRC_DIR` | `..` | local build context, relative to the Compose file |
+| `MERIDIAN_WORKER_JAVA_XMX` | `16g` | Planetiler heap |
+| `MERIDIAN_LOG_LEVEL` | `info` | `slog` JSON logs |
+| `MERIDIAN_TUNNEL_TOKEN` | — | cloudflared (Compose only) |
+| `MERIDIAN_TZ` | `UTC` | Compose timezone for refresh schedules |
+| `MERIDIAN_IMAGE_TAG` | `edge` | GHCR tag for both application images |
 
 Everything else (schedules, coverage, policies, limits) lives in SQLite and is edited in the
 admin UI.
@@ -315,7 +317,7 @@ build durations, including source retrieval and validation. These measurements c
 ## 11. Project layout (suggested)
 
 ```
-cmd/mapsrv/            main: serve | worker | admin subcommands (cobra)
+cmd/meridian/            main: serve | worker | admin subcommands (cobra)
 internal/config/       env parsing
 internal/db/           SQLite open, migrations (embedded SQL), queries
 internal/auth/         API keys, policies, rate limiter, admin session
@@ -395,8 +397,9 @@ docker/                Dockerfile (serve), Dockerfile.worker
   when the tiles group is public. Coverage remains selectable by keyboard alongside MapLibre.
 - The Cloudflare tunnel starts after the gateway health check. The deployment publishes no
   gateway port and trusts Cloudflare headers. Local integration tests publish a temporary
-  loopback port and explicitly disable that trust. Worker and gateway images are built
-  locally, and those services and Valhalla opt out of Watchtower. The worker is limited to
+  loopback port and explicitly disable that trust. Compose pulls gateway and worker
+  images from GHCR by default, with an override for local builds. Both services and
+  Valhalla opt out of Watchtower. The worker is limited to
   22 GiB by default. Planetiler requires headroom under that cap for native allocations.
 - Key exports contain metadata only. Imports support CSV and JSON preview, then create a
   complete batch of fresh credentials in a single SQLite transaction.
@@ -405,3 +408,7 @@ docker/                Dockerfile (serve), Dockerfile.worker
   averaging Terrain-RGB channels. Published WebP tiles are opaque, with masked samples
   encoded as 0 m after merging. TileJSON provides the enclosing `bounds`,
   a center inside coverage and a `coverage` GeoJSON geometry for exact disjoint extents.
+- Main-branch CI builds both `edge` images from source for Linux amd64 and arm64. Version
+  tags build Linux and macOS archives, sign the checksum manifest with keyless cosign and
+  publish versioned Linux images. The release targets reuse the GoReleaser binary in the
+  same runtime stages as local and edge images.

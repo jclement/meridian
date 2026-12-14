@@ -10,10 +10,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jclement/mapsrv/internal/config"
-	"github.com/jclement/mapsrv/internal/httpx"
-	"github.com/jclement/mapsrv/internal/jobs"
-	"github.com/jclement/mapsrv/internal/routing"
+	"github.com/jclement/meridian/internal/config"
+	"github.com/jclement/meridian/internal/httpx"
+	"github.com/jclement/meridian/internal/jobs"
+	"github.com/jclement/meridian/internal/routing"
 )
 
 type diskStatus struct {

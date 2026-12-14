@@ -162,7 +162,7 @@ func createKey(ctx context.Context, database keyWriter, input KeyInput) (Key, st
 		}
 		random[index] = alphabet[sample[0]%62]
 	}
-	token := "msk_" + string(random)
+	token := "mrd_" + string(random)
 	hash := sha256.Sum256([]byte(token))
 	key, err := scanKey(database.QueryRowContext(ctx, `INSERT INTO api_keys
 		(hash,prefix,name,note,groups_json,origins_json,rate_limit,enabled,created,expires)
@@ -176,7 +176,7 @@ func createKey(ctx context.Context, database keyWriter, input KeyInput) (Key, st
 
 // Key looks up a submitted API key by hash.
 func (s Store) Key(ctx context.Context, token string) (Key, error) {
-	if len(token) != 36 || !strings.HasPrefix(token, "msk_") {
+	if len(token) != 36 || !strings.HasPrefix(token, "mrd_") {
 		return Key{}, sql.ErrNoRows
 	}
 	return s.keyByHash(ctx, sha256.Sum256([]byte(token)))

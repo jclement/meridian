@@ -26,7 +26,7 @@ func Open(ctx context.Context, dataDir string) (*sql.DB, error) {
 	if err := os.MkdirAll(absolute, 0750); err != nil {
 		return nil, fmt.Errorf("creating data directory: %w", err)
 	}
-	dsn := url.URL{Scheme: "file", Path: filepath.Join(absolute, "mapsrv.db"),
+	dsn := url.URL{Scheme: "file", Path: filepath.Join(absolute, "meridian.db"),
 		RawQuery: "_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=journal_mode(WAL)&_txlock=immediate"}
 	database, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
@@ -46,7 +46,7 @@ func OpenReader(ctx context.Context, dataDir string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	dsn := url.URL{Scheme: "file", Path: filepath.Join(absolute, "mapsrv.db"),
+	dsn := url.URL{Scheme: "file", Path: filepath.Join(absolute, "meridian.db"),
 		RawQuery: "mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(ON)"}
 	reader, err := sql.Open("sqlite", dsn.String())
 	if err != nil {

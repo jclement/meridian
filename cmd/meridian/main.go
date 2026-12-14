@@ -1,4 +1,4 @@
-// mapsrv is the shared entry point for the HTTP gateway and dataset worker.
+// meridian is the shared entry point for the HTTP gateway and dataset worker.
 package main
 
 import (
@@ -11,14 +11,14 @@ import (
 	"runtime"
 	"syscall"
 
-	"github.com/jclement/mapsrv/internal/auth"
-	"github.com/jclement/mapsrv/internal/build"
-	"github.com/jclement/mapsrv/internal/config"
-	"github.com/jclement/mapsrv/internal/db"
-	"github.com/jclement/mapsrv/internal/jobs"
-	"github.com/jclement/mapsrv/internal/server"
-	"github.com/jclement/mapsrv/internal/stats"
-	"github.com/jclement/mapsrv/internal/tiles"
+	"github.com/jclement/meridian/internal/auth"
+	"github.com/jclement/meridian/internal/build"
+	"github.com/jclement/meridian/internal/config"
+	"github.com/jclement/meridian/internal/db"
+	"github.com/jclement/meridian/internal/jobs"
+	"github.com/jclement/meridian/internal/server"
+	"github.com/jclement/meridian/internal/stats"
+	"github.com/jclement/meridian/internal/tiles"
 	"github.com/spf13/cobra"
 )
 
@@ -35,13 +35,13 @@ func main() {
 
 func root() *cobra.Command {
 	label := fmt.Sprintf("%s (%s, %s)", version, commit, buildDate)
-	command := &cobra.Command{Use: "mapsrv", Short: "Self-hosted maps, routing and elevation", Version: label, SilenceErrors: true, SilenceUsage: true}
+	command := &cobra.Command{Use: "meridian", Short: "Self-hosted maps, routing and elevation", Version: label, SilenceErrors: true, SilenceUsage: true}
 	command.AddCommand(
 		&cobra.Command{Use: "serve", Short: "Run the HTTP gateway", Args: cobra.NoArgs, RunE: withDatabase(true, serve)},
 		&cobra.Command{Use: "worker", Short: "Run the dataset builder", Args: cobra.NoArgs, RunE: withDatabase(false, worker)},
 		adminCommand(),
 		&cobra.Command{Use: "version", Short: "Show build information", Args: cobra.NoArgs, Run: func(cmd *cobra.Command, _ []string) {
-			fmt.Fprintf(cmd.OutOrStdout(), "mapsrv %s %s %s/%s\n", label, runtime.Version(), runtime.GOOS, runtime.GOARCH)
+			fmt.Fprintf(cmd.OutOrStdout(), "meridian %s %s %s/%s\n", label, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 		}},
 	)
 	return command

@@ -22,7 +22,7 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
 
   return <main className="login-view">
     <div className="login-box">
-      <div className="brand"><MapPinned size={20} /> mapsrv</div>
+      <div className="brand"><MapPinned size={20} /> meridian</div>
       <h1>Operator sign-in</h1>
       <form onSubmit={event => void signIn(event)}>
         <label>Username<input name="username" autoComplete="username" defaultValue="admin" required /></label>

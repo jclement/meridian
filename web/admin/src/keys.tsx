@@ -26,8 +26,8 @@ export function Keys() {
     <ErrorText error={query.error || update.error} />
     <Panel title="Credentials" actions={<div className="toolbar">
       <button onClick={() => setImporting(true)}>Import</button>
-      <button onClick={() => download('mapsrv-keys.json','application/json',JSON.stringify(keys,null,2))}><Download size={14} />JSON</button>
-      <button onClick={() => download('mapsrv-keys.csv','text/csv',csv([['Name','Prefix','Groups','Enabled','Requests per minute','Note','Origins','Expires'],...keys.map(key => [key.name,key.prefix,key.groups.join(' '),String(key.enabled),key.rate_limit,key.note,key.origins.join(' '),key.expires ?? ''])]))}>CSV</button>
+      <button onClick={() => download('meridian-keys.json','application/json',JSON.stringify(keys,null,2))}><Download size={14} />JSON</button>
+      <button onClick={() => download('meridian-keys.csv','text/csv',csv([['Name','Prefix','Groups','Enabled','Requests per minute','Note','Origins','Expires'],...keys.map(key => [key.name,key.prefix,key.groups.join(' '),String(key.enabled),key.rate_limit,key.note,key.origins.join(' '),key.expires ?? ''])]))}>CSV</button>
     </div>}>
       {keys.length ? <div className="table-wrap"><table>
         <thead><tr><th>Name</th><th>Prefix</th><th>Groups</th><th>Limit / min</th><th>Last used</th><th>7-day activity</th><th>State</th><th>Actions</th></tr></thead>
@@ -109,7 +109,7 @@ function KeyForm({ record, onClose, onCreated }: { record?: KeyRecord; onClose: 
 function Secret({ value, onClose }: { value: KeyCreated; onClose: () => void }) {
   const [copied, setCopied] = useState(false)
   return <Modal title="Copy your API key" onClose={onClose}>
-    <p>Save the credential for <strong>{value.name}</strong>. This is the only time mapsrv displays it.</p>
+    <p>Save the credential for <strong>{value.name}</strong>. This is the only time meridian displays it.</p>
     <input className="mono secret" aria-label="New API key" readOnly value={value.secret} onFocus={event => event.target.select()} />
     <div className="toolbar">
       <button className="primary" onClick={() => void navigator.clipboard.writeText(value.secret).then(() => setCopied(true)).catch(() => setCopied(false))}>

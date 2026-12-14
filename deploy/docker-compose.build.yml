@@ -1,0 +1,20 @@
+# Local builds use separate tags so development never overwrites a registry-backed image.
+services:
+  gateway:
+    image: meridian:local
+    build:
+      context: ${MERIDIAN_SRC_DIR:-..}
+      dockerfile: docker/Dockerfile
+      args:
+        MERIDIAN_BUILD_VERSION: ${MERIDIAN_BUILD_VERSION:-dev}
+        MERIDIAN_BUILD_COMMIT: ${MERIDIAN_BUILD_COMMIT:-unknown}
+        MERIDIAN_BUILD_DATE: ${MERIDIAN_BUILD_DATE:-unknown}
+  worker:
+    image: meridian-worker:local
+    build:
+      context: ${MERIDIAN_SRC_DIR:-..}
+      dockerfile: docker/Dockerfile.worker
+      args:
+        MERIDIAN_BUILD_VERSION: ${MERIDIAN_BUILD_VERSION:-dev}
+        MERIDIAN_BUILD_COMMIT: ${MERIDIAN_BUILD_COMMIT:-unknown}
+        MERIDIAN_BUILD_DATE: ${MERIDIAN_BUILD_DATE:-unknown}

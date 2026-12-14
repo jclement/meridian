@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jclement/mapsrv/internal/db"
-	"github.com/jclement/mapsrv/internal/jobs"
-	"github.com/jclement/mapsrv/internal/tiles"
+	"github.com/jclement/meridian/internal/db"
+	"github.com/jclement/meridian/internal/jobs"
+	"github.com/jclement/meridian/internal/tiles"
 )
 
 func TestPublishRollbackAndRecovery(t *testing.T) {

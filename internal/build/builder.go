@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jclement/mapsrv/internal/config"
-	"github.com/jclement/mapsrv/internal/geofabrik"
-	"github.com/jclement/mapsrv/internal/jobs"
+	"github.com/jclement/meridian/internal/config"
+	"github.com/jclement/meridian/internal/geofabrik"
+	"github.com/jclement/meridian/internal/jobs"
 	"github.com/peterstace/simplefeatures/geom"
 )
 

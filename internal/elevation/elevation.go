@@ -9,9 +9,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/jclement/mapsrv/internal/geo"
-	"github.com/jclement/mapsrv/internal/httpx"
-	"github.com/jclement/mapsrv/internal/routing"
+	"github.com/jclement/meridian/internal/geo"
+	"github.com/jclement/meridian/internal/httpx"
+	"github.com/jclement/meridian/internal/routing"
 )
 
 const maxPoints = 20000
@@ -43,7 +43,7 @@ type openResult struct {
 	Elevation *float64 `json:"elevation"`
 }
 
-// Register mounts mapsrv elevation and the Open-Elevation-compatible lookup.
+// Register mounts meridian elevation and the Open-Elevation-compatible lookup.
 func Register(mux *http.ServeMux, client *routing.Client, wrap func(http.HandlerFunc) http.HandlerFunc) {
 	h := handler{upstream: client}
 	mux.HandleFunc("GET /elevation/v1/point", wrap(h.point))

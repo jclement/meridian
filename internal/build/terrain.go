@@ -20,9 +20,9 @@ import (
 	"strings"
 
 	"github.com/HugoSmits86/nativewebp"
-	"github.com/jclement/mapsrv/internal/geo"
-	"github.com/jclement/mapsrv/internal/geofabrik"
-	"github.com/jclement/mapsrv/internal/tiles"
+	"github.com/jclement/meridian/internal/geo"
+	"github.com/jclement/meridian/internal/geofabrik"
+	"github.com/jclement/meridian/internal/tiles"
 	_ "golang.org/x/image/webp"
 )
 

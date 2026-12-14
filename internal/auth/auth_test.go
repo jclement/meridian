@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jclement/mapsrv/internal/db"
+	"github.com/jclement/meridian/internal/db"
 )
 
 func testStore(t *testing.T) Store {
@@ -31,7 +31,7 @@ func TestKeyAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile("^msk_[A-Za-z0-9]{32}$").MatchString(token) || key.Prefix != token[:8] {
+	if !regexp.MustCompile("^mrd_[A-Za-z0-9]{32}$").MatchString(token) || key.Prefix != token[:8] {
 		t.Fatalf("bad key or prefix: %q %q", token, key.Prefix)
 	}
 	var hash []byte
@@ -134,7 +134,7 @@ func TestCacheAndPreLookupLimit(t *testing.T) {
 		handler(res, req)
 		return res
 	}
-	token := fmt.Sprintf("msk_%032d", 0)
+	token := fmt.Sprintf("mrd_%032d", 0)
 	if got := call(token).Code; got != 401 {
 		t.Fatalf("first missing key = %d", got)
 	}
@@ -144,11 +144,11 @@ func TestCacheAndPreLookupLimit(t *testing.T) {
 		}
 	}
 	for i := 1; i < lookupRate; i++ {
-		if got := call(fmt.Sprintf("msk_%032d", i)).Code; got != 401 {
+		if got := call(fmt.Sprintf("mrd_%032d", i)).Code; got != 401 {
 			t.Fatalf("uncached invalid key = %d", got)
 		}
 	}
-	blocked := call(fmt.Sprintf("msk_%032d", lookupRate))
+	blocked := call(fmt.Sprintf("mrd_%032d", lookupRate))
 	if blocked.Code != 429 || blocked.Header().Get("Retry-After") == "" {
 		t.Fatalf("uncached request was not limited: %d", blocked.Code)
 	}

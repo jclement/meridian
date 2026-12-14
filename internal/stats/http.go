@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jclement/mapsrv/internal/auth"
-	"github.com/jclement/mapsrv/internal/geo"
-	"github.com/jclement/mapsrv/internal/routing"
+	"github.com/jclement/meridian/internal/auth"
+	"github.com/jclement/meridian/internal/geo"
+	"github.com/jclement/meridian/internal/routing"
 )
 
 type recorder struct {

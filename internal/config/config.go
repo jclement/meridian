@@ -23,33 +23,33 @@ type Config struct {
 // Load parses the process defaults. Commands that serve traffic require an admin password.
 func Load() (Config, error) {
 	cfg := Config{
-		AdminPassword:  os.Getenv("MAPSRV_ADMIN_PASSWORD"),
-		SessionSecret:  os.Getenv("MAPSRV_SESSION_SECRET"),
-		Listen:         env("MAPSRV_LISTEN", ":8080"),
-		DataDir:        env("MAPSRV_DATA_DIR", "/data"),
-		WorkerJavaHeap: env("MAPSRV_WORKER_JAVA_XMX", "16g"),
+		AdminPassword:  os.Getenv("MERIDIAN_ADMIN_PASSWORD"),
+		SessionSecret:  os.Getenv("MERIDIAN_SESSION_SECRET"),
+		Listen:         env("MERIDIAN_LISTEN", ":8080"),
+		DataDir:        env("MERIDIAN_DATA_DIR", "/data"),
+		WorkerJavaHeap: env("MERIDIAN_WORKER_JAVA_XMX", "16g"),
 	}
 	var err error
 	cfg.DataDir, err = filepath.Abs(cfg.DataDir)
 	if err != nil {
-		return cfg, fmt.Errorf("MAPSRV_DATA_DIR: %w", err)
+		return cfg, fmt.Errorf("MERIDIAN_DATA_DIR: %w", err)
 	}
-	if cfg.PublicURL, err = parseURL("MAPSRV_PUBLIC_URL", "http://localhost:8080"); err != nil {
+	if cfg.PublicURL, err = parseURL("MERIDIAN_PUBLIC_URL", "http://localhost:8080"); err != nil {
 		return cfg, err
 	}
-	if cfg.ValhallaURL, err = parseURL("MAPSRV_VALHALLA_URL", "http://valhalla:8002"); err != nil {
+	if cfg.ValhallaURL, err = parseURL("MERIDIAN_VALHALLA_URL", "http://valhalla:8002"); err != nil {
 		return cfg, err
 	}
-	cfg.WorkerThreads, err = strconv.Atoi(env("MAPSRV_WORKER_THREADS", "8"))
+	cfg.WorkerThreads, err = strconv.Atoi(env("MERIDIAN_WORKER_THREADS", "8"))
 	if err != nil || cfg.WorkerThreads < 1 {
-		return cfg, fmt.Errorf("MAPSRV_WORKER_THREADS must be a positive integer")
+		return cfg, fmt.Errorf("MERIDIAN_WORKER_THREADS must be a positive integer")
 	}
-	cfg.TrustCloudflare, err = strconv.ParseBool(env("MAPSRV_TRUST_CLOUDFLARE", "false"))
+	cfg.TrustCloudflare, err = strconv.ParseBool(env("MERIDIAN_TRUST_CLOUDFLARE", "false"))
 	if err != nil {
-		return cfg, fmt.Errorf("MAPSRV_TRUST_CLOUDFLARE: %w", err)
+		return cfg, fmt.Errorf("MERIDIAN_TRUST_CLOUDFLARE: %w", err)
 	}
-	if err := cfg.LogLevel.UnmarshalText([]byte(env("MAPSRV_LOG_LEVEL", "info"))); err != nil {
-		return cfg, fmt.Errorf("MAPSRV_LOG_LEVEL: %w", err)
+	if err := cfg.LogLevel.UnmarshalText([]byte(env("MERIDIAN_LOG_LEVEL", "info"))); err != nil {
+		return cfg, fmt.Errorf("MERIDIAN_LOG_LEVEL: %w", err)
 	}
 	return cfg, nil
 }
