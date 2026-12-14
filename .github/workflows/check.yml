@@ -12,7 +12,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: jdx/mise-action@v4
       - run: echo "$GITHUB_WORKSPACE/.github/bin" >> "$GITHUB_PATH"
       - run: mise run setup
@@ -37,7 +37,7 @@ jobs:
           - image: ghcr.io/jclement/meridian-worker
             dockerfile: docker/Dockerfile.worker
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
         with:
