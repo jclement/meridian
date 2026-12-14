@@ -54,11 +54,11 @@ record why here.
                      shared volume: ./data  (bind mount)
 ```
 
-- **`mapsrv serve`** (image `ghcr.io/jclement/mapsrv`, distroless or alpine): all public HTTP,
+- **`mapsrv serve`** (local image `mapsrv:local`, Alpine): all public HTTP,
   auth, rate limiting, stats, admin UI. Reads PMTiles directly with
   `github.com/protomaps/go-pmtiles` (no tile server process). Reverse-proxies routing and
   elevation to Valhalla.
-- **`mapsrv worker`** (image `ghcr.io/jclement/mapsrv-worker`, based on the official
+- **`mapsrv worker`** (local image `mapsrv-worker:local`, based on the official
   Valhalla image plus a JRE + Planetiler jar, `osmium-tool`, GDAL, `pmtiles` CLI): long-lived,
   polls the `jobs` table, runs builds. It never serves traffic. Keeping heavy tools out of the
   serve image keeps the internet-facing container small.
@@ -95,7 +95,9 @@ data/
 
 A *generation* is an ISO timestamp + short id. **Atomic publish:** a build writes into
 `builds/<job>/`, validates, moves the result to `<generation>`, flips the `current` symlink
-(rename of a temp symlink), records the generation in SQLite. The serve process reopens the
+(rename of a temp symlink), syncs the directory and records the generation in SQLite.
+A catalog write error after the flip is retried from the live symlink. Each subsequent job
+reconciles the symlinks with the catalog before making any publish or rollback decision. The serve process reopens the
 PMTiles archive when it sees a new generation (poll the DB or the symlink target, every ~10 s).
 Keep the previous generation until the next successful build (rollback = flip the symlink
 back, exposed as an admin action), then delete older ones.
@@ -135,8 +137,10 @@ port (or use `valhalla_run_route`) and route between two points inside coverage;
 elevation — sample a known point and get a plausible value. Failure leaves `current`
 untouched.
 
-**Disk guard:** before a build, check free space against an estimate (≈ 3× the input PBF for
-basemap+routing, plus the DEM size); refuse with a clear message rather than filling the disk.
+**Disk guard:** compare free space with the build's new allocations before downloading.
+Routing budgets for approximately two new graph copies and the PBF and merge scratch. The
+larger of observed graph sizes and a PBF-based estimate sets the graph budget. The total
+budget includes current and previous graphs, which already occupy disk.
 
 ## 5. Public HTTP API
 
@@ -167,7 +171,9 @@ Every endpoint group has an access policy (§6). CORS is enabled for allowed ori
 ### Routing (group `routing`)
 - `POST|GET /valhalla/{action}` — pass-through to Valhalla for `route`, `optimized_route`,
   `sources_to_targets`, `isochrone`, `trace_route`, `trace_attributes`, `locate`, `height`,
-  `status`, `expansion`. Request/response bodies untouched except stripping our auth params.
+  `status`. Requests pass through after auth parameters are stripped and `status` is made
+  non-verbose. Matrices are capped at 400 source/target pairs in the gateway and generated
+  Valhalla config, with any lower limits from Valhalla preserved.
   Deny anything else.
 - `GET /osrm/route/v1/{profile}/{coords}` — OSRM-compatible: translate profile
   (`driving`/`car`→`auto`, `cycling`/`bike`→`bicycle`, `walking`/`foot`→`pedestrian`),
@@ -262,9 +268,12 @@ data age, size, next scheduled refresh).
 | `MAPSRV_LISTEN` | `:8080` | |
 | `MAPSRV_DATA_DIR` | `/data` | |
 | `MAPSRV_VALHALLA_URL` | `http://valhalla:8002` | |
-| `MAPSRV_TRUST_CLOUDFLARE` | `false` | trust `CF-Connecting-IP` / `CF-IPCountry` |
+| `MAPSRV_TRUST_CLOUDFLARE` | `true` in Compose, `false` otherwise | trust Cloudflare headers on the private Compose network |
 | `MAPSRV_SESSION_SECRET` | generated | |
-| `MAPSRV_WORKER_THREADS` | all cores | passed to builders |
+| `MAPSRV_WORKER_THREADS` | `8` | passed to builders |
+| `MAPSRV_WORKER_MEMORY_LIMIT` | `22g` in Compose | worker memory cap |
+| `MAPSRV_VALHALLA_THREADS` | `8` | serving threads in Compose |
+| `MAPSRV_SRC_DIR` | `..` | local build context, relative to the Compose file |
 | `MAPSRV_WORKER_JAVA_XMX` | `16g` | Planetiler heap |
 | `MAPSRV_LOG_LEVEL` | `info` | `slog` JSON logs |
 | `TUNNEL_TOKEN` | — | cloudflared (compose only) |
@@ -381,9 +390,11 @@ docker/                Dockerfile (serve), Dockerfile.worker
 - The embedded React console uses session-authenticated same-origin map endpoints, so private
   datasets can be previewed without provisioning an API key. The public map is shown only
   when the tiles group is public. Coverage remains selectable by keyboard alongside MapLibre.
-- Compose exposes the gateway through the optional Cloudflare tunnel profile. For local
-  testing the stack gets a temporary loopback-only port. Worker and gateway images are built
-  separately, and the gateway image carries no dataset build tools.
+- The Cloudflare tunnel starts after the gateway health check. The deployment publishes no
+  gateway port and trusts Cloudflare headers. Local integration tests publish a temporary
+  loopback port and explicitly disable that trust. Worker and gateway images are built
+  locally, and those services and Valhalla opt out of Watchtower. The worker is limited to
+  22 GiB by default. Planetiler requires headroom under that cap for native allocations.
 - Key exports contain metadata only. Imports support CSV and JSON preview, then create a
   complete batch of fresh credentials in a single SQLite transaction.
 - Coverage polygons are split at the antimeridian before DEM selection. Terrain is cut into

@@ -3,8 +3,10 @@ name: mapsrv
 services:
   gateway:
     image: mapsrv:local
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
     build:
-      context: ..
+      context: ${MAPSRV_SRC_DIR:-..}
       dockerfile: docker/Dockerfile
       args:
         VERSION: ${MAPSRV_IMAGE_VERSION:-dev}
@@ -15,9 +17,9 @@ services:
       MAPSRV_LISTEN: ${MAPSRV_LISTEN:-:8080}
       MAPSRV_DATA_DIR: /data
       MAPSRV_VALHALLA_URL: ${MAPSRV_VALHALLA_URL:-http://valhalla:8002}
-      MAPSRV_TRUST_CLOUDFLARE: ${MAPSRV_TRUST_CLOUDFLARE:-false}
+      MAPSRV_TRUST_CLOUDFLARE: ${MAPSRV_TRUST_CLOUDFLARE:-true}
       MAPSRV_SESSION_SECRET: ${MAPSRV_SESSION_SECRET:-}
-      MAPSRV_WORKER_THREADS: ${MAPSRV_WORKER_THREADS:-}
+      MAPSRV_WORKER_THREADS: ${MAPSRV_WORKER_THREADS:-8}
       MAPSRV_WORKER_JAVA_XMX: ${MAPSRV_WORKER_JAVA_XMX:-16g}
       MAPSRV_LOG_LEVEL: ${MAPSRV_LOG_LEVEL:-info}
       TZ: ${TZ:-UTC}
@@ -31,15 +33,19 @@ services:
 
   worker:
     image: mapsrv-worker:local
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
     build:
-      context: ..
+      context: ${MAPSRV_SRC_DIR:-..}
       dockerfile: docker/Dockerfile.worker
       args:
         VERSION: ${MAPSRV_IMAGE_VERSION:-dev}
     restart: unless-stopped
+    mem_limit: ${MAPSRV_WORKER_MEMORY_LIMIT:-22g}
     environment:
+      MAPSRV_WORKER_MEMORY_LIMIT: ${MAPSRV_WORKER_MEMORY_LIMIT:-22g}
       MAPSRV_DATA_DIR: /data
-      MAPSRV_WORKER_THREADS: ${MAPSRV_WORKER_THREADS:-}
+      MAPSRV_WORKER_THREADS: ${MAPSRV_WORKER_THREADS:-8}
       MAPSRV_WORKER_JAVA_XMX: ${MAPSRV_WORKER_JAVA_XMX:-16g}
       MAPSRV_LOG_LEVEL: ${MAPSRV_LOG_LEVEL:-info}
       TZ: ${TZ:-UTC}
@@ -48,17 +54,21 @@ services:
 
   valhalla:
     image: ghcr.io/valhalla/valhalla:3.9.3
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
     restart: unless-stopped
     entrypoint: ["/bin/sh", "/opt/mapsrv/valhalla-entrypoint"]
     environment:
-      MAPSRV_VALHALLA_THREADS: ${MAPSRV_VALHALLA_THREADS:-2}
+      MAPSRV_VALHALLA_THREADS: ${MAPSRV_VALHALLA_THREADS:-8}
     volumes:
       - ${MAPSRV_HOST_DATA_DIR:-./data}:/data:ro
       - ./valhalla-entrypoint:/opt/mapsrv/valhalla-entrypoint:ro
 
-  cloudflared:
+  tunnel:
     image: cloudflare/cloudflared:2026.12.0
-    profiles: [tunnel]
+    depends_on:
+      gateway:
+        condition: service_healthy
     restart: unless-stopped
     command: [tunnel, --no-autoupdate, run]
     environment:

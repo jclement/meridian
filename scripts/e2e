@@ -14,6 +14,7 @@ export MAPSRV_HOST_DATA_DIR=$(mktemp -d "$root/data/e2e-XXXXXX")
 port=$(node -e 'const server=require("node:net").createServer(); server.listen(0,"127.0.0.1",()=>{console.log(server.address().port);server.close()})')
 export MAPSRV_ADMIN_PASSWORD=$(openssl rand -hex 24)
 export MAPSRV_WORKER_THREADS=2 MAPSRV_WORKER_JAVA_XMX=2g MAPSRV_VALHALLA_THREADS=2
+export MAPSRV_TRUST_CLOUDFLARE=false MAPSRV_WORKER_MEMORY_LIMIT=5g MAPSRV_SRC_DIR="$root"
 export MAPSRV_PUBLIC_URL="http://127.0.0.1:$port"
 mkdir -p "$MAPSRV_HOST_DATA_DIR"
 cat > "$scratch/loopback.yml" <<YAML
@@ -23,7 +24,6 @@ services:
       - "127.0.0.1:$port:8080"
   worker:
     cpus: 2
-    mem_limit: 5g
 YAML
 compose() {
   docker compose --project-name "$project" --parallel 1 --env-file "$root/deploy/.env.sample" \
@@ -86,10 +86,14 @@ compose up -d worker
 for dataset in elevation basemap routing; do build_dataset "$dataset"; done
 wait_health readyz
 operator "$MAPSRV_PUBLIC_URL/admin/api/datasets" | jq -c 'map({name, bytes: .current.bytes, duration_seconds: .current.duration_seconds})'
-request -H "Authorization: Bearer $key" "$MAPSRV_PUBLIC_URL/tiles/basemap.json" | jq -e '.tilejson=="3.0.0"'
+request -H "Authorization: Bearer $key" "$MAPSRV_PUBLIC_URL/tiles/basemap.json" | jq -e '.tilejson=="3.0.0" and (.coverage.coordinates | length)>0'
 request -H "Authorization: Bearer $key" "$MAPSRV_PUBLIC_URL/tiles/basemap/0/0/0.mvt" -o "$scratch/sample.mvt"
 test -s "$scratch/sample.mvt"
-request -H "Authorization: Bearer $key" "$MAPSRV_PUBLIC_URL/tiles/terrain.json" | jq -e '.encoding=="mapbox"'
+request -H "Authorization: Bearer $key" "$MAPSRV_PUBLIC_URL/tiles/terrain.json" | jq -e '.encoding=="mapbox" and (.coverage.coordinates | length)>0'
+status=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" "$MAPSRV_PUBLIC_URL/tiles/terrain/11/0/0.webp")
+test "$status" = 404
+request -D "$scratch/headers" -H "Authorization: Bearer $key" "$MAPSRV_PUBLIC_URL/tiles/basemap.json" -o /dev/null
+grep -iq '^Access-Control-Allow-Origin: \*' "$scratch/headers"
 request -H "Authorization: Bearer $key" "$MAPSRV_PUBLIC_URL/osrm/route/v1/walking/7.4201,43.7339;7.4231,43.7369?steps=true&overview=full&geometries=polyline6" | jq -e '.code=="Ok" and (.routes|length)>0'
 request -H "Authorization: Bearer $key" "$MAPSRV_PUBLIC_URL/elevation/v1/point?lat=43.7339&lon=7.4201" | jq -e '(.elevation_m|type)=="number"'
 request "$MAPSRV_PUBLIC_URL/admin/" | grep -q '<title>mapsrv</title>'

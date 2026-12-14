@@ -6,7 +6,8 @@ keys and an operator console for usage, coverage and dataset refreshes.
 ## Quick start
 
 Install [mise](https://mise.jdx.dev/) and have the `heavy` build launcher on your path.
-Copy `deploy/.env.sample` to `.env` and set `MAPSRV_ADMIN_PASSWORD` for your local gateway.
+Copy `deploy/.env.sample` to `.env`, set `MAPSRV_ADMIN_PASSWORD` to at least 16
+characters and set `MAPSRV_TRUST_CLOUDFLARE=false` for the local listener.
 
 ```sh
 mise trust
@@ -26,22 +27,27 @@ See [AGENTS.md](AGENTS.md) for client examples and [DESIGN.md](DESIGN.md) for ar
 
 ## Deploy with Docker Compose
 
-Copy `deploy/.env.sample` to `deploy/.env`. Set a strong `MAPSRV_ADMIN_PASSWORD` and set
-`MAPSRV_PUBLIC_URL` to the HTTPS hostname you will use. Set `TZ` if monthly refreshes should
-follow a timezone other than UTC. The data directory should be on the same local filesystem
-for the gateway and worker. See the sizing estimates in [DESIGN.md](DESIGN.md).
+1. Keep the stack files together. With the repository layout, run Compose from `deploy/`.
+   For a standalone stack directory, place the source checkout in `./src` and set
+   `MAPSRV_SRC_DIR=./src`. Keep the Compose file and `valhalla-entrypoint` beside `.env`.
+2. Copy `.env.sample` to `.env` and restrict it to the operator. Set a password of at least
+   16 characters and set `MAPSRV_PUBLIC_URL` to your HTTPS hostname. Set `TZ` for the
+   monthly refresh schedule if the stack should use a timezone other than UTC.
+3. Create a Cloudflare tunnel and assign its HTTPS hostname to `http://gateway:8080`.
+   Set `TUNNEL_TOKEN` in `.env`. The tunnel starts once the gateway is healthy.
+4. Build the local images and start the stack.
 
 ```sh
 cd deploy
+docker compose config --quiet
 heavy docker compose --parallel 1 build gateway worker
-docker compose up -d gateway worker valhalla
+docker compose up -d
 ```
 
-Compose starts with no host ports. For Cloudflare ingress, configure the tunnel's HTTPS
-hostname to point to `http://gateway:8080`, set `TUNNEL_TOKEN` and
-`MAPSRV_TRUST_CLOUDFLARE=true`, then run `docker compose --profile tunnel up -d`. For a
-local-only deployment, use a Compose override publishing the gateway on loopback and set
-`MAPSRV_PUBLIC_URL` to that HTTP address.
+**Trust Cloudflare headers only while the gateway publishes no host port.** The deploy stack
+sets `MAPSRV_TRUST_CLOUDFLARE=true`. For loopback debugging, set it to `false`, set
+`MAPSRV_PUBLIC_URL` to the loopback HTTP address, and start only `gateway worker valhalla`
+with your port override.
 
 Choose coverage in the **Coverage** page before building. The initial selection is North
 America and is intended for a suitably sized server. Build **Elevation**, **Basemap**, then
@@ -49,29 +55,51 @@ America and is intended for a suitably sized server. Build **Elevation**, **Base
 The Datasets page reports progress and streams logs. `/healthz` reports process health and
 `/readyz` turns green once both archives and Valhalla are available.
 
-If you enable caching at Cloudflare, include the full query string in the tile cache key and
-bypass shared caching for requests using authorization headers. Key revocation takes effect at
-the gateway immediately. Already-cached URL-keyed tiles can remain available for their TTL.
+If you enable caching at Cloudflare, include the full query string in the tile cache key,
+bypass shared caching for requests using authorization headers, and respect the origin's
+private and no-store directives. Changes made in the local admin UI invalidate the gateway
+cache immediately. Already-cached URL-keyed tiles can remain available for their TTL.
+
+### Operating the stack
+
+The shared `./data` bind mount holds `mapsrv.db` and its WAL, downloaded inputs in
+`sources/`, live and previous generations in `tiles/`, `elevation/`, and `valhalla/`,
+and build scratch and logs in `builds/`. Keep this mount on one local filesystem so
+generation renames stay atomic.
+
+Use `docker compose ps` and `docker compose logs -f gateway worker valhalla tunnel` to
+inspect the stack. A healthy gateway with no public response points to the tunnel or DNS.
+If `/healthz` responds and `/readyz` returns 503, check the dataset status and Valhalla logs.
+
+Back up `./data` with the gateway and worker stopped so the SQLite WAL and generation
+pointers form a consistent snapshot. Keep a copy off the host and store the tunnel token
+and admin password separately. Before deploying an update, keep the current image tags
+and a backup, check out the intended revision in the source directory, rebuild the local
+images and recreate the services. The gateway, worker and Valhalla opt out of Watchtower.
+If you lose the admin password, set a new one in `.env` and recreate the gateway. This
+invalidates the existing admin cookies.
 
 ## Configuration
 
 | Environment variable | Default | Purpose |
 |---|---|---|
-| `MAPSRV_ADMIN_PASSWORD` | Required for serve | Password for the `admin` account |
+| `MAPSRV_ADMIN_PASSWORD` | Required for serve, 16+ characters | Password for the `admin` account |
 | `MAPSRV_PUBLIC_URL` | `http://localhost:8080` | Client-visible URL for generated asset links and admin origin |
 | `MAPSRV_LISTEN` | `:8080` | Gateway listen address |
 | `MAPSRV_DATA_DIR` | `/data` | State directory in the process. Local dev uses `./data` |
 | `MAPSRV_VALHALLA_URL` | `http://valhalla:8002` | Valhalla upstream |
-| `MAPSRV_TRUST_CLOUDFLARE` | `false` | Trust Cloudflare client IP and country headers |
+| `MAPSRV_TRUST_CLOUDFLARE` | `true` in Compose, `false` in the binary | Trust Cloudflare client IP and country headers |
 | `MAPSRV_SESSION_SECRET` | Generated in SQLite | Optional admin cookie signing secret |
-| `MAPSRV_WORKER_THREADS` | Available cores | Worker tool concurrency |
-| `MAPSRV_WORKER_JAVA_XMX` | `16g` | Planetiler Java heap |
+| `MAPSRV_WORKER_THREADS` | `8` | Worker tool concurrency |
+| `MAPSRV_WORKER_JAVA_XMX` | `16g` | Planetiler Java heap, with headroom under the worker limit |
+| `MAPSRV_WORKER_MEMORY_LIMIT` | `22g` in Compose | Worker container memory cap |
 | `MAPSRV_LOG_LEVEL` | `info` | Structured log level |
 | `MAPSRV_HOST_DATA_DIR` | `./data` relative to `deploy/` | Compose bind-mount source |
-| `MAPSRV_VALHALLA_THREADS` | `2` | Valhalla service worker count in Compose |
+| `MAPSRV_SRC_DIR` | `..` | Source checkout relative to the Compose file |
+| `MAPSRV_VALHALLA_THREADS` | `8` | Valhalla service worker count in Compose |
 | `MAPSRV_IMAGE_VERSION` | `dev` | Version embedded by Compose image builds |
 | `TZ` | `UTC` in Compose | Timezone for cron schedules |
-| `TUNNEL_TOKEN` | Empty | Cloudflare tunnel token when using the `tunnel` profile |
+| `TUNNEL_TOKEN` | Empty | Cloudflare token for the `tunnel` service |
 | `VERSION`, `COMMIT`, `BUILD_DATE` | Derived from Git and the clock | Optional binary build metadata overrides |
 | `MAPSRV_ADMIN_DEV_UPSTREAM` | `http://localhost:8080` | Gateway origin for Vite's development proxy |
 | `MAPSRV_BROWSER_TEST_DATA` | Temporary directory | Override the Chromium smoke test's disposable DB path |

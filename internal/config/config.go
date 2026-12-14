@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 )
@@ -41,7 +40,7 @@ func Load() (Config, error) {
 	if cfg.ValhallaURL, err = parseURL("MAPSRV_VALHALLA_URL", "http://valhalla:8002"); err != nil {
 		return cfg, err
 	}
-	cfg.WorkerThreads, err = strconv.Atoi(env("MAPSRV_WORKER_THREADS", strconv.Itoa(runtime.NumCPU())))
+	cfg.WorkerThreads, err = strconv.Atoi(env("MAPSRV_WORKER_THREADS", "8"))
 	if err != nil || cfg.WorkerThreads < 1 {
 		return cfg, fmt.Errorf("MAPSRV_WORKER_THREADS must be a positive integer")
 	}

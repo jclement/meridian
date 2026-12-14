@@ -95,6 +95,9 @@ func serve(cmd *cobra.Command, cfg config.Config, database *sql.DB) error {
 }
 
 func worker(cmd *cobra.Command, cfg config.Config, database *sql.DB) error {
+	if err := cfg.ValidateWorkerMemory(); err != nil {
+		return err
+	}
 	store := jobs.Store{DB: database}
 	slog.Info("worker initialized")
 	return (jobs.Worker{Store: store, DataDir: cfg.DataDir, Builder: build.New(cfg, store)}).Run(cmd.Context())
