@@ -63,7 +63,7 @@ Valhalla API, unchanged, under `/valhalla/`:
 curl -s "{{BASE_URL}}/valhalla/route" -H "Authorization: Bearer $KEY" -d '{
   "locations": [{"lat": 51.0447, "lon": -114.0719}, {"lat": 51.1784, "lon": -115.5708}],
   "costing": "auto",
-  "directions_options": {"units": "kilometers"}
+  "units": "kilometers"
 }'
 ```
 
@@ -71,7 +71,7 @@ curl -s "{{BASE_URL}}/valhalla/route" -H "Authorization: Bearer $KEY" -d '{
 - Response: `trip.legs[].maneuvers[]` (instructions, `verbal_*` strings for voice) and
   `trip.legs[].shape` (**polyline, precision 6**).
 - Other actions: `optimized_route`, `sources_to_targets` (matrix), `isochrone`,
-  `trace_route` / `trace_attributes` (map-matching GPS traces), `locate`, `height`, `status`.
+  `trace_route` / `trace_attributes` (map-matching GPS traces), `locate`, `height`, `status`, `expansion`.
   Docs: <https://valhalla.github.io/valhalla/api/>.
 
 OSRM-compatible (for OSRM clients and navigation SDKs that speak OSRM):
@@ -86,8 +86,9 @@ GET {{BASE_URL}}/osrm/route/v1/{driving|cycling|walking}/{lon,lat;lon,lat}?steps
 GET  {{BASE_URL}}/elevation/v1/point?lat=51.05&lon=-114.07&key=KEY
      → {"lat":51.05,"lon":-114.07,"elevation_m":1048}
 POST {{BASE_URL}}/elevation/v1/profile   {"points":[[lon,lat],…]} | {"polyline6":"…"}, optional "resample_m"
-     → elevations + cumulative distance, for elevation charts along a route
+     → {"samples":[{"lat":51.05,"lon":-114.07,"distance_m":0,"elevation_m":1048},…]}
 GET  {{BASE_URL}}/api/v1/lookup?locations=51.05,-114.07|51.18,-115.57   (Open-Elevation compatible)
+POST {{BASE_URL}}/api/v1/lookup       {"locations":[{"latitude":51.05,"longitude":-114.07}]}
 ```
 
 Data is 90 m resolution: fine for profiles, grades and hillshade, not for survey-grade work.

@@ -339,3 +339,7 @@ docker/                Dockerfile (serve), Dockerfile.worker
   overlay individual asset paths from `data/assets`. The gateway retains open PMTiles files
   across requests, reloads on a ten-second version check, and uses generation-specific ETags.
   Cookie-authenticated admin map URLs are same-origin and use private caching.
+- The OSRM adapter defaults to OSRM's polyline5 and simplified overview. It edits only
+  overview geometry when needed and leaves legs and steps in Valhalla's OSRM format. Profiles
+  return `samples` in input or resampled order. Missing samples are null in profiles and
+  zero in the Open-Elevation adapter, matching that API's convention.

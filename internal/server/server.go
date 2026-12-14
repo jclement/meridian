@@ -11,7 +11,9 @@ import (
 	"github.com/jclement/mapsrv"
 	"github.com/jclement/mapsrv/internal/auth"
 	"github.com/jclement/mapsrv/internal/config"
+	"github.com/jclement/mapsrv/internal/elevation"
 	"github.com/jclement/mapsrv/internal/httpx"
+	"github.com/jclement/mapsrv/internal/routing"
 	"github.com/jclement/mapsrv/internal/styles"
 	"github.com/jclement/mapsrv/internal/tiles"
 )
@@ -19,6 +21,7 @@ import (
 // New constructs the HTTP handler for a configured gateway.
 func New(cfg config.Config, version string, admin *auth.Admin, access *auth.Access, datasets *tiles.Tiles) http.Handler {
 	mux := http.NewServeMux()
+	routingClient := routing.New(cfg.ValhallaURL)
 	if admin != nil {
 		admin.Register(mux)
 		if datasets != nil {
@@ -34,11 +37,19 @@ func New(cfg config.Config, version string, admin *auth.Admin, access *auth.Acce
 			mux.HandleFunc("OPTIONS "+path, wrap(http.NotFound))
 		}
 	}
+	if access != nil {
+		routingClient.Register(mux, func(next http.HandlerFunc) http.HandlerFunc { return access.Guard("routing", next) })
+		elevation.Register(mux, routingClient, func(next http.HandlerFunc) http.HandlerFunc { return access.Guard("elevation", next) })
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok", "version": version})
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		httpx.Unavailable(w, "Datasets are loading.")
+		if datasets == nil || !datasets.Ready() || !routingClient.Healthy(r.Context()) {
+			httpx.Unavailable(w, "Datasets or Valhalla are loading.")
+			return
+		}
+		httpx.JSON(w, 200, map[string]string{"status": "ready"})
 	})
 	mux.HandleFunc("GET /AGENTS.md", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
