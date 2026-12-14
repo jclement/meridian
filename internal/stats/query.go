@@ -55,7 +55,7 @@ func (a *Aggregator) query(ctx context.Context, window string, now time.Time) (d
 	var result dashboard
 	hours, days := bounds(window, now.Unix())
 	var err error
-	result.Usage, err = collect(ctx, a.db, `SELECT CASE WHEN ? THEN hour ELSE hour/86400*86400 END,ifnull(key_id,0),grp,status_class,sum(requests),sum(bytes)
+	result.Usage, err = collect(ctx, a.reader, `SELECT CASE WHEN ? THEN hour ELSE hour/86400*86400 END,ifnull(key_id,0),grp,status_class,sum(requests),sum(bytes)
 		FROM usage_hourly WHERE hour>=? GROUP BY 1,2,3,4 ORDER BY 1`, []any{window == "24h", hours},
 		func(rows *sql.Rows, item *row) error {
 			return rows.Scan(&item.Hour, &item.KeyID, &item.Group, &item.Status, &item.Requests, &item.Bytes)
@@ -67,7 +67,7 @@ func (a *Aggregator) query(ctx context.Context, window string, now time.Time) (d
 	if window == "24h" {
 		query, args = `SELECT country,sum(requests) FROM usage_hourly WHERE hour>=? GROUP BY country ORDER BY 2 DESC`, []any{hours}
 	}
-	result.Countries, err = collect(ctx, a.db, query, args, func(rows *sql.Rows, item *countryCount) error { return rows.Scan(&item.Country, &item.Requests) })
+	result.Countries, err = collect(ctx, a.reader, query, args, func(rows *sql.Rows, item *countryCount) error { return rows.Scan(&item.Country, &item.Requests) })
 	if err != nil {
 		return result, err
 	}
@@ -102,7 +102,7 @@ func (a *Aggregator) heat(ctx context.Context, window, layer string, hours, days
 	if window == "24h" {
 		query, args = `SELECT z8_x,z8_y,sum(requests) FROM heat_hourly WHERE hour>=? AND layer=? GROUP BY 1,2`, []any{hours, layer}
 	}
-	return collect(ctx, a.db, query, args, func(rows *sql.Rows, item *heatPoint) error {
+	return collect(ctx, a.reader, query, args, func(rows *sql.Rows, item *heatPoint) error {
 		var x, y int
 		if err := rows.Scan(&x, &y, &item.Requests); err != nil {
 			return err

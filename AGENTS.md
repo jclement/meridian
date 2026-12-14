@@ -55,7 +55,10 @@ Raw tiles: `GET /tiles/basemap/{z}/{x}/{y}.mvt` (also `.pbf`, z0–14), and
 Empty tiles intersecting coverage return 204. New builds return 404 for tiles outside the
 coverage polygons and expose the polygons as `coverage` in TileJSON. The standard `bounds`
 field encloses all pieces. Older archives without polygons use archive bounds. Cloudflare copies cached by URL can survive a
-key revocation until their cache lifetime expires.
+key revocation until their cache lifetime expires. A configured global CORS allowlist or
+a key-specific origin list makes responses private and uncacheable at the edge. Without a
+global CORS allowlist, public API responses send `Access-Control-Allow-Origin: *` and
+support credential-free CORS.
 
 ## Route (turn-by-turn)
 

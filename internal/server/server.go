@@ -26,7 +26,7 @@ func New(cfg config.Config, version string, admin *auth.Admin, access *auth.Acce
 	routingClient := routing.New(cfg.ValhallaURL)
 	registerUI(mux)
 	if admin != nil {
-		admin.Register(mux)
+		admin.Register(mux, access)
 		mux.HandleFunc("GET /admin/api/system", admin.Require(systemStatus(cfg, version, routingClient)))
 
 		if catalog.DB != nil {
@@ -76,12 +76,9 @@ func New(cfg config.Config, version string, admin *auth.Admin, access *auth.Acce
 		_, _ = w.Write([]byte(strings.ReplaceAll(mapsrv.AgentsGuide, "{{BASE_URL}}", cfg.PublicURL.String())))
 	})
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		if access != nil {
-			policy, err := access.Store.Policy(r.Context())
-			if err == nil && policy.Groups["tiles"] == "public" {
-				serveUI(w, r)
-				return
-			}
+		if access != nil && access.TilesPublic(r) {
+			serveUI(w, r)
+			return
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte("mapsrv — vector tiles, routing and elevation. See /AGENTS.md.\n"))
@@ -96,7 +93,7 @@ func New(cfg config.Config, version string, admin *auth.Admin, access *auth.Acce
 
 // Run listens until shutdown or a listener failure.
 func Run(ctx context.Context, address string, handler http.Handler) error {
-	server := &http.Server{Addr: address, Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
+	server := &http.Server{Addr: address, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute}
 	listening := make(chan error, 1)
 	go func() { listening <- server.ListenAndServe() }()
 	slog.Info("gateway listening", "address", address)

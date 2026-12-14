@@ -15,7 +15,7 @@ func TestUsageRollups(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer database.Close()
-	usage := New(database)
+	usage := New(database, database)
 	now := time.Now()
 	if tileCell(2, 0, 0) != (cell{32, 32}) || tileCell(10, 516, 520) != (cell{129, 130}) || pointCell(geo.Point{}) != (cell{128, 128}) {
 		t.Fatal("incorrect z8 conversion")

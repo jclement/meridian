@@ -42,6 +42,7 @@ type rollup struct {
 
 type Aggregator struct {
 	db        *sql.DB
+	reader    *sql.DB
 	mu        sync.Mutex
 	batch     rollup
 	lastPrune int64
@@ -57,7 +58,9 @@ type event struct {
 }
 
 // New creates a stats aggregator for one gateway process.
-func New(database *sql.DB) *Aggregator { return &Aggregator{db: database, batch: emptyRollup()} }
+func New(database, reader *sql.DB) *Aggregator {
+	return &Aggregator{db: database, reader: reader, batch: emptyRollup()}
+}
 
 func emptyRollup() rollup { return rollup{map[usageBucket]counter{}, map[heatBucket]int64{}} }
 

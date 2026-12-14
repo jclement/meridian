@@ -8,18 +8,22 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jclement/mapsrv/internal/httpx"
 )
 
 const (
-	sessionCookie          = "mapsrv_session"
-	sessionLifetime        = 7 * 24 * time.Hour
-	loginAttemptsPerMinute = 5
+	sessionCookie                = "mapsrv_session"
+	sessionLifetime              = 7 * 24 * time.Hour
+	loginAttemptsPerMinute       = 5
+	globalLoginAttemptsPerMinute = 30
+	minimumPasswordCharacters    = 16
 )
 
 type Admin struct {
@@ -29,10 +33,23 @@ type Admin struct {
 	publicOrigin            string
 	secure, trustCloudflare bool
 	limits                  limiter
+	global                  limiter
+	onAccessChange          func()
+}
+
+// ValidateAdminPassword enforces the minimum administrator password length.
+func ValidateAdminPassword(password string) error {
+	if utf8.RuneCountInString(password) < minimumPasswordCharacters {
+		return fmt.Errorf("MAPSRV_ADMIN_PASSWORD must be at least %d characters", minimumPasswordCharacters)
+	}
+	return nil
 }
 
 // NewAdmin loads a persistent signing key and binds the operator session settings.
 func NewAdmin(ctx context.Context, store Store, password, configuredSecret, publicURL string, trust bool) (*Admin, error) {
+	if err := ValidateAdminPassword(password); err != nil {
+		return nil, err
+	}
 	secret, err := store.SessionSecret(ctx, configuredSecret)
 	if err != nil {
 		return nil, err
@@ -42,7 +59,11 @@ func NewAdmin(ctx context.Context, store Store, password, configuredSecret, publ
 }
 
 // Register mounts the session, API key and access settings endpoints.
-func (a *Admin) Register(mux *http.ServeMux) {
+func (a *Admin) Register(mux *http.ServeMux, access *Access) {
+	if access != nil {
+		a.onAccessChange = access.invalidate
+	}
+
 	mux.HandleFunc("POST /admin/api/login", a.login)
 	mux.HandleFunc("POST /admin/api/logout", a.Require(a.logout))
 	mux.HandleFunc("GET /admin/api/session", a.Require(func(w http.ResponseWriter, r *http.Request) {
@@ -87,13 +108,14 @@ func (a *Admin) Valid(r *http.Request) bool {
 	if !ok || err != nil || deadline <= time.Now().Unix() {
 		return false
 	}
-	return hmac.Equal([]byte(signature), []byte(a.sign(expires)))
+	generation, err := a.store.sessionGeneration(r.Context())
+	return err == nil && hmac.Equal([]byte(signature), []byte(a.sign(expires, generation)))
 }
 
-func (a *Admin) sign(expires string) string {
+func (a *Admin) sign(expires, generation string) string {
 	hash := hmac.New(sha256.New, a.secret)
 	hash.Write(a.password[:])
-	hash.Write([]byte(expires))
+	hash.Write([]byte(expires + "." + generation))
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
@@ -103,14 +125,18 @@ func (a *Admin) login(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 403, "forbidden", "Sign in from the gateway origin.")
 		return
 	}
-	ip := ClientIP(r, a.trustCloudflare)
-	if retry := a.limits.take(ip, loginAttemptsPerMinute, time.Now()); retry != 0 {
-		w.Header().Set("Retry-After", strconv.Itoa(retry))
-		httpx.Error(w, 429, "rate_limited", "Try signing in again shortly.")
-		return
-	}
 	var input struct{ Username, Password string }
 	if !httpx.Decode(w, r, &input) {
+		return
+	}
+	ip := ClientIP(r, a.trustCloudflare)
+	now := time.Now()
+	if retry := a.limits.take(ip, loginAttemptsPerMinute, now); retry != 0 {
+		rateLimited(w, retry, "Try signing in again shortly.")
+		return
+	}
+	if retry := a.global.take("all", globalLoginAttemptsPerMinute, now); retry != 0 {
+		rateLimited(w, retry, "Try signing in again shortly.")
 		return
 	}
 	password := sha256.Sum256([]byte(input.Password))
@@ -118,13 +144,28 @@ func (a *Admin) login(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 401, "unauthorized", "Check the admin username and password.")
 		return
 	}
-	a.limits.mu.Lock()
-	delete(a.limits.buckets, ip)
-	a.limits.mu.Unlock()
-	deadline := time.Now().Add(sessionLifetime)
+	// Reserve before validating, then refund successful attempts without clearing failed guesses.
+	a.global.refund("all", globalLoginAttemptsPerMinute)
+	a.limits.refund(ip, loginAttemptsPerMinute)
+	generation, err := a.store.sessionGeneration(r.Context())
+	if err != nil {
+		adminError(w, err)
+		return
+	}
+	deadline := now.Add(sessionLifetime)
 	expires := strconv.FormatInt(deadline.Unix(), 10)
-	a.cookie(w, expires+"."+a.sign(expires), deadline, 0)
+	a.cookie(w, expires+"."+a.sign(expires, generation), deadline, 0)
 	httpx.JSON(w, 200, map[string]string{"username": "admin"})
+}
+
+func (l *limiter) refund(id string, rate int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	bucket, ok := l.buckets[id]
+	if ok {
+		bucket.tokens = min(float64(rate), bucket.tokens+1)
+		l.buckets[id] = bucket
+	}
 }
 
 func (a *Admin) cookie(w http.ResponseWriter, value string, expires time.Time, maxAge int) {
@@ -133,6 +174,10 @@ func (a *Admin) cookie(w http.ResponseWriter, value string, expires time.Time, m
 }
 
 func (a *Admin) logout(w http.ResponseWriter, r *http.Request) {
+	if err := a.store.revokeSessions(r.Context()); err != nil {
+		adminError(w, err)
+		return
+	}
 	a.cookie(w, "", time.Unix(0, 0), -1)
 	w.WriteHeader(204)
 }
@@ -156,6 +201,7 @@ func (a *Admin) createKey(w http.ResponseWriter, r *http.Request) {
 		adminError(w, err)
 		return
 	}
+	a.invalidateAccess()
 	httpx.JSON(w, 201, struct {
 		Key
 		Secret string `json:"secret"`
@@ -177,6 +223,7 @@ func (a *Admin) updateKey(w http.ResponseWriter, r *http.Request) {
 		adminError(w, err)
 		return
 	}
+	a.invalidateAccess()
 	httpx.JSON(w, 200, key)
 }
 
@@ -198,7 +245,14 @@ func (a *Admin) savePolicy(w http.ResponseWriter, r *http.Request) {
 		adminError(w, err)
 		return
 	}
+	a.invalidateAccess()
 	a.getPolicy(w, r)
+}
+
+func (a *Admin) invalidateAccess() {
+	if a.onAccessChange != nil {
+		a.onAccessChange()
+	}
 }
 
 func adminError(w http.ResponseWriter, err error) {

@@ -161,7 +161,7 @@ Every endpoint group has an access policy (§6). CORS is enabled for allowed ori
   (e.g. OSM Bright/Positron/Dark Matter family from OpenMapTiles — check each licence and
   record it in `assets/LICENSES.md`; do not use MapTiler-only styles).
 - `GET /fonts/{fontstack}/{range}.pbf` — glyph PBFs (Noto Sans family suggested, from
-  openmaptiles/fonts). Comma-separated fontstacks fall back in order.
+  openmaptiles/fonts). Comma-separated fontstacks fall back in order, up to eight families and 512 bytes.
 - `GET /sprites/{name}{@2x}.{json,png}`.
 
 ### Routing (group `routing`)
@@ -243,7 +243,9 @@ data age, size, next scheduled refresh).
 - Login form → `admin` + `MAPSRV_ADMIN_PASSWORD` (constant-time compare), signed session
   cookie (`HttpOnly`, `Secure` when the public URL is https, `SameSite=Strict`), 7-day
   expiry, signing key from `MAPSRV_SESSION_SECRET` (generated and persisted in the DB if
-  unset). Failed-login throttling per IP.
+  unset). The password must contain at least 16 characters. Failed-login throttling applies
+  per IP and across all clients. Signing out advances a persisted session generation and
+  invalidates all existing admin cookies.
 - Pages: **Dashboard** (§7), **Datasets** (status, schedule editor, build now, rollback, job
   history with live log), **Coverage** (Geofabrik region picker on a map; shows estimated
   download size and estimated disk/RAM for the selection), **API keys** (create/edit/disable,
@@ -341,11 +343,16 @@ docker/                Dockerfile (serve), Dockerfile.worker
 
 ## 14. Implementation decisions
 
-- SQLite uses WAL, an immediate startup migration transaction and one connection per process.
+- SQLite uses WAL, an immediate startup migration transaction and one writer connection per process.
+  The gateway opens a separate read-only pool for authorization, sessions and usage queries.
   Key last-use timestamps are coalesced and flushed at most once per minute. A key-specific
   origin list requires a matching browser Origin or Referer. The Access page's CORS list is a
   separate global browser restriction. An empty list allows any browser origin with no
-  credentialed CORS.
+  credentialed CORS and emits `Access-Control-Allow-Origin: *` even for requests
+  without an Origin header. Global CORS origin lists and origin-scoped keys disable edge
+  caching. Policies are cached for five seconds and key results (including misses) for ten
+  seconds. A per-IP bucket gates cache misses before SQLite. Admin edits invalidate the
+  local cache immediately.
 - Admin cookies are signed with the persisted secret and current password hash so a password
   change invalidates prior sessions. Admin mutation requests with an Origin require the
   configured public origin. CLI key creation prints plaintext once to stdout.

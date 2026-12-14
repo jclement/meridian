@@ -43,7 +43,17 @@ type Policy struct {
 	Origins    []string          `json:"cors_origins"`
 }
 
-type Store struct{ DB *sql.DB }
+type Store struct {
+	DB     *sql.DB
+	Reader *sql.DB
+}
+
+func (s Store) readDB() *sql.DB {
+	if s.Reader != nil {
+		return s.Reader
+	}
+	return s.DB
+}
 
 type Invalid string
 
@@ -169,13 +179,16 @@ func (s Store) Key(ctx context.Context, token string) (Key, error) {
 	if len(token) != 36 || !strings.HasPrefix(token, "msk_") {
 		return Key{}, sql.ErrNoRows
 	}
-	hash := sha256.Sum256([]byte(token))
-	return scanKey(s.DB.QueryRowContext(ctx, "SELECT "+keyColumns+" FROM api_keys WHERE hash=?", hash[:]))
+	return s.keyByHash(ctx, sha256.Sum256([]byte(token)))
+}
+
+func (s Store) keyByHash(ctx context.Context, hash [sha256.Size]byte) (Key, error) {
+	return scanKey(s.readDB().QueryRowContext(ctx, "SELECT "+keyColumns+" FROM api_keys WHERE hash=?", hash[:]))
 }
 
 // ListKeys returns operator-visible key metadata.
 func (s Store) ListKeys(ctx context.Context) ([]Key, error) {
-	rows, err := s.DB.QueryContext(ctx, "SELECT "+keyColumns+" FROM api_keys ORDER BY id DESC")
+	rows, err := s.readDB().QueryContext(ctx, "SELECT "+keyColumns+" FROM api_keys ORDER BY id DESC")
 	if err != nil {
 		return nil, err
 	}
@@ -204,25 +217,15 @@ func (s Store) UpdateKey(ctx context.Context, id int64, input KeyInput) (Key, er
 // Policy retrieves the group modes and public limits.
 func (s Store) Policy(ctx context.Context) (Policy, error) {
 	policy := Policy{Groups: map[string]string{}}
-	rows, err := s.DB.QueryContext(ctx, "SELECT grp,mode FROM policies")
+	var groups, rate, origins string
+	err := s.readDB().QueryRowContext(ctx, `SELECT
+		(SELECT json_group_object(grp,mode) FROM policies),
+		(SELECT value FROM settings WHERE name='public_rate_limit'),
+		(SELECT value FROM settings WHERE name='cors_origins')`).Scan(&groups, &rate, &origins)
 	if err != nil {
 		return policy, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var group, mode string
-		if err := rows.Scan(&group, &mode); err != nil {
-			return policy, err
-		}
-		policy.Groups[group] = mode
-	}
-	if err := rows.Err(); err != nil {
-		return policy, err
-	}
-	var rate, origins string
-	if err := s.DB.QueryRowContext(ctx, `SELECT
-		(SELECT value FROM settings WHERE name='public_rate_limit'),
-		(SELECT value FROM settings WHERE name='cors_origins')`).Scan(&rate, &origins); err != nil {
+	if err := json.Unmarshal([]byte(groups), &policy.Groups); err != nil {
 		return policy, err
 	}
 	policy.PublicRate, err = strconv.Atoi(rate)
@@ -278,3 +281,14 @@ func (s Store) SessionSecret(ctx context.Context, configured string) ([]byte, er
 
 // MissingKey reports whether a key lookup returned no row.
 func MissingKey(err error) bool { return errors.Is(err, sql.ErrNoRows) }
+
+func (s Store) sessionGeneration(ctx context.Context) (string, error) {
+	var generation string
+	err := s.readDB().QueryRowContext(ctx, "SELECT value FROM settings WHERE name='admin_session_generation'").Scan(&generation)
+	return generation, err
+}
+
+func (s Store) revokeSessions(ctx context.Context) error {
+	_, err := s.DB.ExecContext(ctx, "UPDATE settings SET value=CAST(value AS INTEGER)+1 WHERE name='admin_session_generation'")
+	return err
+}

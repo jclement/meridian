@@ -55,6 +55,7 @@ func (a *Admin) importKeys(w http.ResponseWriter, r *http.Request) {
 		adminError(w, err)
 		return
 	}
+	a.invalidateAccess()
 	httpx.JSON(w, 201, results)
 }
 

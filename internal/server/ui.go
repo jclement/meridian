@@ -24,7 +24,9 @@ func registerUI(mux *http.ServeMux) {
 	assets, _ := fs.Sub(static, "static/admin")
 	files := http.StripPrefix("/ui/", http.FileServerFS(assets))
 	mux.HandleFunc("GET /ui/{file...}", func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.PathValue("file"), "assets/") {
+		path := r.PathValue("file")
+		info, err := fs.Stat(static, "static/admin/"+path)
+		if !strings.HasPrefix(path, "assets/") || err != nil || !info.Mode().IsRegular() {
 			http.NotFound(w, r)
 			return
 		}

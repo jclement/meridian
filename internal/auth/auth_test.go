@@ -70,14 +70,14 @@ func TestKeyAccess(t *testing.T) {
 
 func TestAdminLogin(t *testing.T) {
 	store := testStore(t)
-	admin, err := NewAdmin(t.Context(), store, "password", "", "https://maps.example.org", false)
+	admin, err := NewAdmin(t.Context(), store, "a-test-password-123", "", "https://maps.example.org", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	admin.Register(mux)
+	admin.Register(mux, nil)
 	res := httptest.NewRecorder()
-	req := httptest.NewRequest("POST", "/admin/api/login", strings.NewReader(`{"username":"admin","password":"password"}`))
+	req := httptest.NewRequest("POST", "/admin/api/login", strings.NewReader(`{"username":"admin","password":"a-test-password-123"}`))
 	mux.ServeHTTP(res, req)
 	cookies := res.Result().Cookies()
 	if res.Code != 200 || len(cookies) != 1 {
@@ -92,7 +92,7 @@ func TestAdminLogin(t *testing.T) {
 	if !admin.Valid(req) {
 		t.Fatal("valid cookie rejected")
 	}
-	changed, err := NewAdmin(t.Context(), store, "new password", "", "https://maps.example.org", false)
+	changed, err := NewAdmin(t.Context(), store, "new-test-password-123", "", "https://maps.example.org", false)
 	if err != nil || changed.Valid(req) {
 		t.Fatalf("changed password did not invalidate the cookie: %v", err)
 	}
@@ -100,7 +100,7 @@ func TestAdminLogin(t *testing.T) {
 
 func TestKeyImportPreviewAndCreate(t *testing.T) {
 	store := testStore(t)
-	operator, err := NewAdmin(t.Context(), store, "password", "", "http://localhost:8080", false)
+	operator, err := NewAdmin(t.Context(), store, "a-test-password-123", "", "http://localhost:8080", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,5 +119,125 @@ func TestKeyImportPreviewAndCreate(t *testing.T) {
 		if strings.Contains(w.Body.String(), `"secret"`) != (phase.count != 0) {
 			t.Fatalf("preview secret result: %s", w.Body.String())
 		}
+	}
+}
+
+func TestCacheAndPreLookupLimit(t *testing.T) {
+	store := testStore(t)
+	access := &Access{Store: store}
+	handler := access.Guard("tiles", http.NotFoundHandler())
+	call := func(key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/tiles", nil)
+		req.Header.Set("X-API-Key", key)
+		res := httptest.NewRecorder()
+		handler(res, req)
+		return res
+	}
+	token := fmt.Sprintf("msk_%032d", 0)
+	if got := call(token).Code; got != 401 {
+		t.Fatalf("first missing key = %d", got)
+	}
+	for range 2 * lookupRate {
+		if got := call(token).Code; got != 401 {
+			t.Fatalf("negative cache consumed lookup allowance: %d", got)
+		}
+	}
+	for i := 1; i < lookupRate-1; i++ {
+		if got := call(fmt.Sprintf("msk_%032d", i)).Code; got != 401 {
+			t.Fatalf("uncached invalid key = %d", got)
+		}
+	}
+	blocked := call(fmt.Sprintf("msk_%032d", lookupRate))
+	if blocked.Code != 429 || blocked.Header().Get("Retry-After") == "" {
+		t.Fatalf("uncached request was not limited: %d", blocked.Code)
+	}
+}
+
+func TestCORSAndCacheability(t *testing.T) {
+	store := testStore(t)
+	access := &Access{Store: store}
+	_, plain, err := store.CreateKey(t.Context(), KeyInput{Name: "plain", Groups: []string{"tiles"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, scoped, err := store.CreateKey(t.Context(), KeyInput{Name: "scoped", Groups: []string{"tiles"}, Origins: []string{"https://app.example.org"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := access.Guard("tiles", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.WriteHeader(204)
+	}))
+	call := func(method, key, origin string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/tiles?key="+key, nil)
+		req.Header.Set("Origin", origin)
+		res := httptest.NewRecorder()
+		handler(res, req)
+		return res
+	}
+	for _, origin := range []string{"", "https://app.example.org", "https://other.example.org"} {
+		res := call("GET", plain, origin)
+		if res.Code != 204 || res.Header().Get("Access-Control-Allow-Origin") != "*" || !strings.HasPrefix(res.Header().Get("Cache-Control"), "public") {
+			t.Fatalf("unrestricted CORS for %q: %d %v", origin, res.Code, res.Header())
+		}
+	}
+	const permitted = "https://app.example.org"
+	if res := call("GET", scoped, permitted); res.Code != 204 || res.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("scoped key response cacheable: %d %v", res.Code, res.Header())
+	}
+	policy, err := store.Policy(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.Origins = []string{permitted}
+	if err := store.SavePolicy(t.Context(), policy); err != nil {
+		t.Fatal(err)
+	}
+	access.invalidate()
+	for _, method := range []string{"GET", "OPTIONS"} {
+		res := call(method, plain, permitted)
+		if res.Code != 204 || res.Header().Get("Access-Control-Allow-Origin") != permitted || res.Header().Get("Cloudflare-CDN-Cache-Control") != "no-store" {
+			t.Fatalf("origin-based policy was cacheable: %d %v", res.Code, res.Header())
+		}
+	}
+}
+
+func TestLoginGlobalLimitAndServerSideLogout(t *testing.T) {
+	store := testStore(t)
+	if _, err := NewAdmin(t.Context(), store, "short", "", "http://localhost:8080", true); err == nil {
+		t.Fatal("short password accepted")
+	}
+	operator, err := NewAdmin(t.Context(), store, "a-test-password-123", "", "http://localhost:8080", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	operator.Register(mux, nil)
+	login := func(ip, password string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/admin/api/login", strings.NewReader(fmt.Sprintf(`{"username":"admin","password":%q}`, password)))
+		req.Header.Set("CF-Connecting-IP", ip)
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, req)
+		return res
+	}
+	res := login("192.0.2.1", "a-test-password-123")
+	if res.Code != 200 {
+		t.Fatal(res.Body.String())
+	}
+	cookie := res.Result().Cookies()[0]
+	logout := httptest.NewRequest("POST", "/admin/api/logout", nil)
+	logout.AddCookie(cookie)
+	res = httptest.NewRecorder()
+	mux.ServeHTTP(res, logout)
+	if res.Code != 204 || operator.Valid(logout) {
+		t.Fatalf("logout left the old cookie valid: %d", res.Code)
+	}
+	for i := 0; i < globalLoginAttemptsPerMinute; i++ {
+		if res := login(fmt.Sprintf("192.0.2.%d", i+2), "wrong"); res.Code != 401 {
+			t.Fatalf("attempt %d got %d", i, res.Code)
+		}
+	}
+	if res := login("192.0.2.200", "wrong"); res.Code != 429 {
+		t.Fatalf("distributed login attempts reached validation: %d", res.Code)
 	}
 }

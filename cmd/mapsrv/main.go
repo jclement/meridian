@@ -53,8 +53,10 @@ func withDatabase(needsPassword bool, run func(*cobra.Command, config.Config, *s
 		if err != nil {
 			return err
 		}
-		if needsPassword && cfg.AdminPassword == "" {
-			return fmt.Errorf("set MAPSRV_ADMIN_PASSWORD before starting mapsrv serve")
+		if needsPassword {
+			if err := auth.ValidateAdminPassword(cfg.AdminPassword); err != nil {
+				return err
+			}
 		}
 		slog.SetDefault(slog.New(slog.NewJSONHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: cfg.LogLevel})))
 		database, err := db.Open(cmd.Context(), cfg.DataDir)
@@ -67,7 +69,12 @@ func withDatabase(needsPassword bool, run func(*cobra.Command, config.Config, *s
 }
 
 func serve(cmd *cobra.Command, cfg config.Config, database *sql.DB) error {
-	store := auth.Store{DB: database}
+	reader, err := db.OpenReader(cmd.Context(), cfg.DataDir)
+	if err != nil {
+		return fmt.Errorf("opening gateway read pool: %w", err)
+	}
+	defer reader.Close()
+	store := auth.Store{DB: database, Reader: reader}
 	admin, err := auth.NewAdmin(cmd.Context(), store, cfg.AdminPassword, cfg.SessionSecret, cfg.PublicURL.String(), cfg.TrustCloudflare)
 	if err != nil {
 		return err
@@ -79,7 +86,7 @@ func serve(cmd *cobra.Command, cfg config.Config, database *sql.DB) error {
 	defer func() { cancel(); <-done }()
 	datasets := tiles.New(cfg.DataDir)
 	defer datasets.Close()
-	usage := stats.New(database)
+	usage := stats.New(database, reader)
 	usageCtx, stopUsage := context.WithCancel(context.Background())
 	usageDone := make(chan struct{})
 	go func() { defer close(usageDone); usage.Run(usageCtx) }()

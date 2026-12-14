@@ -47,6 +47,9 @@ func (l *limiter) take(id string, rate int, now time.Time) int {
 	if !found {
 		item.tokens = float64(rate)
 	}
+	if now.Before(item.last) {
+		now = item.last
+	}
 	item.tokens = math.Min(float64(rate), item.tokens+now.Sub(item.last).Seconds()*float64(rate)/60)
 	item.last = now
 	retry := 0
@@ -82,6 +85,8 @@ type Access struct {
 	Store           Store
 	TrustCloudflare bool
 	limits          limiter
+	lookups         limiter
+	cache           accessCache
 	used            sync.Map
 }
 
@@ -152,21 +157,16 @@ func (a *Access) Guard(group string, next http.Handler) http.HandlerFunc {
 		w.Header().Add("Vary", "Origin")
 		w.Header().Add("Vary", "Authorization")
 		w.Header().Add("Vary", "X-API-Key")
-		policy, err := a.Store.Policy(r.Context())
+		policy, err := a.policy(r)
 		if err != nil {
-			storageError(w, err)
+			accessError(w, err)
 			return
 		}
-		if origin := r.Header.Get("Origin"); origin != "" {
-			if parsed := originOf(origin); parsed != "" && originAllowed(parsed, policy.Origins) {
-				w.Header().Set("Access-Control-Allow-Origin", parsed)
-				w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key")
-				w.Header().Set("Access-Control-Expose-Headers", "ETag, Retry-After")
-			} else {
-				httpx.Error(w, 403, "forbidden", "This browser origin is not allowed.")
-				return
-			}
+		if len(policy.Origins) > 0 {
+			w = privateResponse{w}
+		}
+		if !cors(w, r, policy.Origins) {
+			return
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(204)
@@ -182,17 +182,20 @@ func (a *Access) authorize(w http.ResponseWriter, r *http.Request, group string,
 	var key Key
 	if token := Token(r); token != "" {
 		var err error
-		key, err = a.Store.Key(r.Context(), token)
+		key, err = a.key(r, token)
 		switch {
 		case MissingKey(err), err == nil && (!*key.Enabled || key.Expires != nil && *key.Expires <= now.Unix()):
 			httpx.Error(w, 401, "unauthorized", "Provide an enabled, unexpired API key.")
 			return
 		case err != nil:
-			storageError(w, err)
+			accessError(w, err)
 			return
 		}
 		if record, ok := r.Context().Value(keyCollector{}).(func(int64)); ok {
 			record(key.ID)
+		}
+		if len(key.Origins) > 0 {
+			w = privateResponse{w}
 		}
 		if !slices.Contains(key.Groups, group) || !originAllowed(browserOrigin(r), key.Origins) {
 			httpx.Error(w, 403, "forbidden", "This key cannot access the group from this origin.")
@@ -204,14 +207,67 @@ func (a *Access) authorize(w http.ResponseWriter, r *http.Request, group string,
 		return
 	}
 	if retry := a.limits.take(id, rate, now); retry != 0 {
-		w.Header().Set("Retry-After", strconv.Itoa(retry))
-		httpx.Error(w, 429, "rate_limited", "The request rate exceeded this client's limit.")
+		rateLimited(w, retry, "The request rate exceeded this client's limit.")
 		return
 	}
 	if key.ID != 0 {
 		a.used.Store(key.ID, now.Unix())
 	}
 	next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), accessContext{}, Identity{KeyID: key.ID, Group: group})))
+}
+
+func cors(w http.ResponseWriter, r *http.Request, origins []string) bool {
+	if len(origins) == 0 {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+	} else if raw := r.Header.Get("Origin"); raw != "" {
+		origin := originOf(raw)
+		if !originAllowed(origin, origins) {
+			httpx.Error(w, 403, "forbidden", "This browser origin is not allowed.")
+			return false
+		}
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+	}
+	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key")
+	w.Header().Set("Access-Control-Expose-Headers", "ETag, Retry-After")
+	return true
+}
+
+// Cache rules are enforced as headers are written, after the content handler sets its defaults.
+type privateResponse struct{ http.ResponseWriter }
+
+func (w privateResponse) WriteHeader(status int) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Cloudflare-CDN-Cache-Control", "no-store")
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w privateResponse) Write(body []byte) (int, error) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Cloudflare-CDN-Cache-Control", "no-store")
+	return w.ResponseWriter.Write(body)
+}
+
+func (w privateResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w privateResponse) FlushError() error {
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Cloudflare-CDN-Cache-Control", "no-store")
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func accessError(w http.ResponseWriter, err error) {
+	if retry, ok := err.(lookupLimited); ok {
+		rateLimited(w, int(retry), "Too many new authorization lookups from this address.")
+		return
+	}
+	storageError(w, err)
+}
+
+func rateLimited(w http.ResponseWriter, retry int, message string) {
+	w.Header().Set("Retry-After", strconv.Itoa(retry))
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.Error(w, 429, "rate_limited", message)
 }
 
 // FlushLastUsed periodically records last use without a write for every tile.

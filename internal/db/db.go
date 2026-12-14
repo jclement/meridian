@@ -40,6 +40,26 @@ func Open(ctx context.Context, dataDir string) (*sql.DB, error) {
 	return database, nil
 }
 
+// OpenReader opens a read-only WAL pool after the writer has applied migrations.
+func OpenReader(ctx context.Context, dataDir string) (*sql.DB, error) {
+	absolute, err := filepath.Abs(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	dsn := url.URL{Scheme: "file", Path: filepath.Join(absolute, "mapsrv.db"),
+		RawQuery: "mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(ON)"}
+	reader, err := sql.Open("sqlite", dsn.String())
+	if err != nil {
+		return nil, err
+	}
+	reader.SetMaxOpenConns(8)
+	if err := reader.PingContext(ctx); err != nil {
+		reader.Close()
+		return nil, err
+	}
+	return reader, nil
+}
+
 func migrate(ctx context.Context, database *sql.DB) error {
 	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {

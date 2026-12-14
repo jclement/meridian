@@ -115,7 +115,12 @@ func (h Handler) font(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 404, "not_found", "Glyph range not found.")
 		return
 	}
-	stack := strings.Split(r.PathValue("font"), ",")
+	fontStack := r.PathValue("font")
+	if len(fontStack) > 512 || strings.Count(fontStack, ",") >= 8 {
+		httpx.Error(w, 400, "invalid_font_stack", "Choose at most eight font families in a font stack of up to 512 bytes.")
+		return
+	}
+	stack := strings.Split(fontStack, ",")
 	selected := make(map[uint64]bool)
 	var glyphs []byte
 	loaded := false
