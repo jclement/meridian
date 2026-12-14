@@ -37,7 +37,7 @@ const map = new maplibregl.Map({
 });
 ```
 
-Styles: `GET /styles` lists them (e.g. `light`, `dark`, `outdoor`). The style JSON already
+Styles: `GET /styles` lists them as an object keyed by style name (e.g. `light`, `dark`, `outdoor`). The style JSON already
 points its sources, glyphs and sprites back at mapsrv with your key — you only supply the style
 URL. Mobile (MapLibre Native iOS/Android) takes the same style URL.
 
@@ -50,8 +50,10 @@ Building your own style: use the TileJSON source
 3D terrain / hillshade: raster-DEM source
 `{{BASE_URL}}/tiles/terrain.json?key=KEY` (`encoding: "mapbox"`).
 
-Raw tiles: `GET /tiles/basemap/{z}/{x}/{y}.mvt` (z0–14; overzoom client-side beyond 14),
-`GET /tiles/terrain/{z}/{x}/{y}.webp` (z0–11).
+Raw tiles: `GET /tiles/basemap/{z}/{x}/{y}.mvt` (also `.pbf`, z0–14), and
+`GET /tiles/terrain/{z}/{x}/{y}.png` or `.webp` (use the TileJSON template, z0–11).
+Empty tiles inside archive bounds return 204. Cloudflare copies cached by URL can survive a
+key revocation until their cache lifetime expires.
 
 ## Route (turn-by-turn)
 

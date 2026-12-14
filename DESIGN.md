@@ -335,3 +335,7 @@ docker/                Dockerfile (serve), Dockerfile.worker
 - Admin cookies are signed with the persisted secret and current password hash so a password
   change invalidates prior sessions. Admin mutation requests with an Origin require the
   configured public origin. CLI key creation prints plaintext once to stdout.
+- Maps use original OpenMapTiles styles with embedded Noto glyphs and sprites. Operators can
+  overlay individual asset paths from `data/assets`. The gateway retains open PMTiles files
+  across requests, reloads on a ten-second version check, and uses generation-specific ETags.
+  Cookie-authenticated admin map URLs are same-origin and use private caching.

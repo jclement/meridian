@@ -12,13 +12,27 @@ import (
 	"github.com/jclement/mapsrv/internal/auth"
 	"github.com/jclement/mapsrv/internal/config"
 	"github.com/jclement/mapsrv/internal/httpx"
+	"github.com/jclement/mapsrv/internal/styles"
+	"github.com/jclement/mapsrv/internal/tiles"
 )
 
 // New constructs the HTTP handler for a configured gateway.
-func New(cfg config.Config, version string, admin *auth.Admin, access *auth.Access) http.Handler {
+func New(cfg config.Config, version string, admin *auth.Admin, access *auth.Access, datasets *tiles.Tiles) http.Handler {
 	mux := http.NewServeMux()
 	if admin != nil {
 		admin.Register(mux)
+		if datasets != nil {
+			datasets.Register(mux, "/admin/api/map", "", admin.Require, true)
+			styles.Register(mux, "/admin/api/map", "", cfg.DataDir, admin.Require, true)
+		}
+	}
+	if datasets != nil && access != nil {
+		wrap := func(next http.HandlerFunc) http.HandlerFunc { return access.Guard("tiles", next) }
+		datasets.Register(mux, "", cfg.PublicURL.String(), wrap, false)
+		styles.Register(mux, "", cfg.PublicURL.String(), cfg.DataDir, wrap, false)
+		for _, path := range []string{"/tiles/", "/styles/", "/styles", "/fonts/", "/sprites/"} {
+			mux.HandleFunc("OPTIONS "+path, wrap(http.NotFound))
+		}
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok", "version": version})
