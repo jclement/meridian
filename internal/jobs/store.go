@@ -18,26 +18,29 @@ var ErrConflict = errors.New("There is already an active job for this dataset.")
 type Store struct{ DB *sql.DB }
 
 type Job struct {
-	ID              int64  `json:"id"`
-	Dataset         string `json:"dataset"`
-	Action          string `json:"action"`
-	State           string `json:"state"`
-	Scheduled       bool   `json:"scheduled"`
-	Step            string `json:"step"`
-	Message         string `json:"message"`
-	Queued          int64  `json:"queued"`
-	Started         *int64 `json:"started"`
-	Finished        *int64 `json:"finished"`
-	CancelRequested bool   `json:"cancel_requested"`
-	ProgressDone    int64  `json:"progress_done"`
-	ProgressTotal   *int64 `json:"progress_total"`
-	ProgressUnit    string `json:"progress_unit"`
-	ProgressLabel   string `json:"progress_label"`
-	StepStarted     *int64 `json:"step_started"`
-	ProgressUpdated *int64 `json:"progress_updated"`
-	StepNumber      int    `json:"step_number"`
-	StepCount       int    `json:"step_count"`
-	ETA             *int64 `json:"eta"`
+	ID              int64        `json:"id"`
+	Dataset         string       `json:"dataset"`
+	Action          string       `json:"action"`
+	State           string       `json:"state"`
+	Scheduled       bool         `json:"scheduled"`
+	Step            string       `json:"step"`
+	Message         string       `json:"message"`
+	Queued          int64        `json:"queued"`
+	Started         *int64       `json:"started"`
+	Finished        *int64       `json:"finished"`
+	CancelRequested bool         `json:"cancel_requested"`
+	ProgressDone    int64        `json:"progress_done"`
+	ProgressTotal   *int64       `json:"progress_total"`
+	ProgressUnit    string       `json:"progress_unit"`
+	ProgressLabel   string       `json:"progress_label"`
+	StepStarted     *int64       `json:"step_started"`
+	ProgressUpdated *int64       `json:"progress_updated"`
+	StepNumber      int          `json:"step_number"`
+	StepCount       int          `json:"step_count"`
+	ETA             *int64       `json:"eta"`
+	Retryable       bool         `json:"retryable"`
+	PublishPlan     *PublishPlan `json:"-"`
+	publishUntil    int64
 	progressStarted *int64
 	progressRate    float64
 }
@@ -62,13 +65,20 @@ type Generation struct {
 }
 
 const jobColumns = `id,dataset,action,state,scheduled,step,message,queued,started,finished,cancel_requested,
-	progress_done,progress_total,progress_unit,progress_label,step_started,progress_updated,progress_started,progress_rate`
+	progress_done,progress_total,progress_unit,progress_label,step_started,progress_updated,progress_started,progress_rate,
+	publish_plan,publish_until`
 
 func scanJob(scanner interface{ Scan(...any) error }) (Job, error) {
 	var job Job
+	var publish sql.NullString
 	err := scanner.Scan(&job.ID, &job.Dataset, &job.Action, &job.State, &job.Scheduled, &job.Step, &job.Message,
 		&job.Queued, &job.Started, &job.Finished, &job.CancelRequested, &job.ProgressDone, &job.ProgressTotal,
-		&job.ProgressUnit, &job.ProgressLabel, &job.StepStarted, &job.ProgressUpdated, &job.progressStarted, &job.progressRate)
+		&job.ProgressUnit, &job.ProgressLabel, &job.StepStarted, &job.ProgressUpdated, &job.progressStarted, &job.progressRate,
+		&publish, &job.publishUntil)
+	if err == nil && publish.Valid {
+		err = json.Unmarshal([]byte(publish.String), &job.PublishPlan)
+		job.Retryable = job.State == "failed" && job.PublishPlan != nil && job.publishUntil > time.Now().Unix()
+	}
 	return job, err
 }
 
@@ -167,7 +177,7 @@ func (s Store) Queue(ctx context.Context, name, action string) (Job, error) {
 // Claim takes the oldest queued job, preserving scheduler dependency order.
 func (s Store) Claim(ctx context.Context) (Job, error) {
 	return scanJob(s.DB.QueryRowContext(ctx, `UPDATE jobs SET state='running',started=? WHERE id=(
-		SELECT id FROM jobs WHERE state='queued' AND NOT EXISTS(SELECT 1 FROM jobs WHERE state='running') ORDER BY id LIMIT 1
+		SELECT id FROM jobs WHERE state='queued' AND NOT EXISTS(SELECT 1 FROM jobs WHERE state='running') ORDER BY queued,id LIMIT 1
 	) RETURNING `+jobColumns, time.Now().Unix()))
 }
 
@@ -190,8 +200,17 @@ func (s Store) Get(ctx context.Context, id int64) (Job, error) {
 }
 
 // History lists recent jobs across datasets.
-func (s Store) History(ctx context.Context) ([]Job, error) {
-	rows, err := s.DB.QueryContext(ctx, "SELECT "+jobColumns+" FROM jobs ORDER BY id DESC LIMIT 100")
+func (s Store) History(ctx context.Context, limit int) ([]Job, error) {
+	items, err := s.listJobs(ctx, "SELECT "+jobColumns+" FROM jobs ORDER BY id DESC LIMIT ?", limit)
+	now := time.Now().Unix()
+	for i := range items {
+		items[i].describeProgress(now)
+	}
+	return items, err
+}
+
+func (s Store) listJobs(ctx context.Context, query string, args ...any) ([]Job, error) {
+	rows, err := s.DB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -232,14 +251,26 @@ func (s Store) startStep(ctx context.Context, id int64, step, label string, now 
 }
 
 // Finish applies a terminal state to a running job.
-func (s Store) Finish(ctx context.Context, id int64, state, message string) error {
-	_, err := s.DB.ExecContext(ctx, "UPDATE jobs SET state=?,message=?,finished=? WHERE id=? AND state='running'", state, message, time.Now().Unix(), id)
+func (s Store) Finish(ctx context.Context, id int64, state, message string, plan *PublishPlan) error {
+	var record any
+	var until int64
+	if plan != nil {
+		encoded, err := json.Marshal(plan)
+		if err != nil {
+			return err
+		}
+		record, until = string(encoded), plan.deadline()
+	}
+	_, err := s.DB.ExecContext(ctx, `UPDATE jobs SET state=?,message=?,finished=?,publish_plan=?,publish_until=?
+		WHERE id=? AND state='running'`, state, message, time.Now().Unix(), record, until, id)
 	return err
 }
 
 // Recover marks unfinished work failed after the worker lock is acquired.
 func (s Store) Recover(ctx context.Context) error {
-	_, err := s.DB.ExecContext(ctx, "UPDATE jobs SET state='failed',message='Worker exited during the job.',finished=? WHERE state='running'", time.Now().Unix())
+	_, err := s.DB.ExecContext(ctx, `UPDATE jobs SET state='failed',finished=?,
+		message=CASE WHEN publish_plan IS NOT NULL THEN 'Worker exited during the job. ' || ? ELSE 'Worker exited during the job.' END
+		WHERE state='running'`, time.Now().Unix(), keptMessage)
 	return err
 }
 
@@ -348,7 +379,7 @@ func (s Store) RegisterGeneration(ctx context.Context, dataset string, g Generat
 	}
 	_, err = s.DB.ExecContext(ctx, `INSERT INTO generations
 		(dataset,id,built,source_timestamp,duration_seconds,bytes,fingerprint,region_names)
-		VALUES (?,?,?,?,?,?,?,?)`, dataset, g.ID, g.Built, g.Source, g.Duration, g.Bytes, g.Fingerprint, string(regions))
+		VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(dataset,id) DO NOTHING`, dataset, g.ID, g.Built, g.Source, g.Duration, g.Bytes, g.Fingerprint, string(regions))
 	return err
 }
 
@@ -376,7 +407,9 @@ func (s Store) Activate(ctx context.Context, dataset, id string) error {
 func (s Store) ObsoleteGenerations(ctx context.Context, dataset string) ([]string, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM generations WHERE dataset=? AND
 		id IS NOT (SELECT current_generation FROM datasets WHERE name=?) AND
-		id IS NOT (SELECT previous_generation FROM datasets WHERE name=?)`, dataset, dataset, dataset)
+		id IS NOT (SELECT previous_generation FROM datasets WHERE name=?) AND
+		NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.dataset=generations.dataset
+			AND json_extract(jobs.publish_plan,'$.generation')=generations.id)`, dataset, dataset, dataset)
 	if err != nil {
 		return nil, err
 	}

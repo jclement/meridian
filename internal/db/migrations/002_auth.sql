@@ -17,5 +17,5 @@ CREATE TABLE policies (
     grp TEXT PRIMARY KEY,
     mode TEXT NOT NULL CHECK(mode IN ('key','public'))
 );
-INSERT INTO policies VALUES ('tiles','key'),('routing','key'),('elevation','key'),('geocode','key');
-INSERT INTO settings VALUES ('public_rate_limit','1200'), ('cors_origins','[]');
+INSERT INTO policies (grp,mode) VALUES ('tiles','key'),('routing','key'),('elevation','key'),('geocode','key');
+INSERT INTO settings (name,value) VALUES ('public_rate_limit','1200'), ('cors_origins','[]');

@@ -19,6 +19,7 @@ import (
 type Builder interface {
 	Build(context.Context, Job, string, io.Writer, *Reporter) (string, error)
 	Recover(context.Context) error
+	DiscardPublish(context.Context, Job, string) error
 }
 
 type Worker struct {
@@ -45,6 +46,9 @@ func (w Worker) Run(ctx context.Context) error {
 	if err := w.Builder.Recover(ctx); err != nil {
 		return err
 	}
+	if err := w.restorePublishCheckpoint(ctx); err != nil {
+		return err
+	}
 	if err := w.Store.Recover(ctx); err != nil {
 		return err
 	}
@@ -53,6 +57,7 @@ func (w Worker) Run(ctx context.Context) error {
 	nextSchedule := time.Time{}
 	for ctx.Err() == nil {
 		if now := time.Now(); !now.Before(nextSchedule) {
+			w.sweepPublishes(ctx, now)
 			if err := w.Store.EnqueueDue(ctx, now); err != nil {
 				return err
 			}
@@ -85,34 +90,52 @@ func (w Worker) runJob(parent context.Context, job Job) error {
 	done := make(chan struct{})
 	go func() { defer close(done); w.watchCancel(ctx, job.ID, cancel) }()
 	dir := JobDir(w.DataDir, job.ID)
-	message, err := w.build(ctx, job, dir)
+	message, plan, err := w.build(ctx, job, dir)
 	cancel()
 	<-done
 	state := "succeeded"
 	if err != nil {
 		state, message = "failed", err.Error()
-		if errors.Is(err, context.Canceled) && parent.Err() == nil {
+		if plan != nil {
+			message += " " + keptMessage
+		} else if errors.Is(err, context.Canceled) && parent.Err() == nil {
 			state, message = "cancelled", "Cancelled by the operator."
 		}
+	} else {
+		plan = nil
 	}
 	save, cancelSave := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancelSave()
-	if cleanErr := cleanScratch(dir); cleanErr != nil {
-		slog.Warn("cleaning build scratch", "job", job.ID, "error", cleanErr)
+	if plan == nil {
+		if err := cleanScratch(dir); err != nil {
+			slog.Warn("cleaning build scratch", "job", job.ID, "error", err)
+		}
 	}
-	return w.Store.Finish(save, job.ID, state, message)
+	if err := w.Store.Finish(save, job.ID, state, message, plan); err != nil {
+		return err
+	}
+	if state == "succeeded" && job.Action == "build" {
+		w.sweepPublishes(save, time.Now())
+	}
+	return nil
 }
 
-func (w Worker) build(ctx context.Context, job Job, dir string) (string, error) {
+func (w Worker) sweepPublishes(ctx context.Context, now time.Time) {
+	if err := w.prunePublishes(ctx, now); err != nil && ctx.Err() == nil {
+		slog.Warn("removing retained publish artifacts", "error", err)
+	}
+}
+
+func (w Worker) build(ctx context.Context, job Job, dir string) (string, *PublishPlan, error) {
 	if err := os.MkdirAll(dir, 0750); err != nil {
-		return "", err
+		return "", job.PublishPlan, err
 	}
 	log, err := os.OpenFile(filepath.Join(dir, "job.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0640)
 	if err != nil {
-		return "", err
+		return "", job.PublishPlan, err
 	}
 	defer log.Close()
-	progress := &Reporter{ctx: ctx, store: w.Store, id: job.ID, log: log, now: time.Now}
+	progress := &Reporter{ctx: ctx, store: w.Store, id: job.ID, log: log, now: time.Now, publishPlan: job.PublishPlan}
 	stopProgress := progress.run()
 	defer stopProgress()
 	result, err := w.Builder.Build(ctx, job, dir, log, progress)
@@ -121,7 +144,7 @@ func (w Worker) build(ctx context.Context, job Job, dir string) (string, error) 
 	} else {
 		_, _ = fmt.Fprintln(log, result)
 	}
-	return result, err
+	return result, progress.publishPlan, err
 }
 
 func (w Worker) watchCancel(ctx context.Context, id int64, cancel context.CancelFunc) {

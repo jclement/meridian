@@ -35,6 +35,11 @@ database.prepare(`INSERT INTO jobs
 database.prepare(`INSERT INTO usage_hourly
   (hour,grp,status_class,country,requests,bytes,units) VALUES (?,'tiles',2,'XX',621,1200,540)`)
   .run(Math.floor(now / 3600) * 3600)
+database.prepare(`INSERT INTO jobs
+  (id,dataset,action,state,scheduled,step,queued,finished,message,publish_plan,publish_until)
+  VALUES (901,'basemap','build','failed',0,'publish',?,?,?, ?,?)`)
+  .run(now - 100, now - 35, 'Validated artifacts were kept for retry.',
+    JSON.stringify({ generation: 'kept-basemap', base: id, validated_at: now - 40 }), now + 3600)
 database.close()
 
 const upstream = createServer((req, res) => {

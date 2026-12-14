@@ -62,6 +62,10 @@ func (b *Builder) Build(ctx context.Context, job jobs.Job, dir string, log io.Wr
 	if err := b.Recover(ctx); err != nil {
 		return "", fmt.Errorf("reconciling dataset catalog: %w", err)
 	}
+	if job.PublishPlan != nil {
+		_, _ = fmt.Fprintln(log, "Retrying publication of validated output")
+		return b.publishValidated(ctx, job.Dataset, dir, *job.PublishPlan, progress)
+	}
 	if job.Action == "rollback" {
 		if err := progress.Step("publish", "Rolling back the published generation"); err != nil {
 			return "", err
@@ -88,25 +92,23 @@ func (b *Builder) Build(ctx context.Context, job jobs.Job, dir string, log io.Wr
 	if job.Scheduled && current.Current != nil && current.Current.Fingerprint == run.signature {
 		return "Sources unchanged. Skipped the scheduled build.", nil
 	}
-	artifact, err := run.build(ctx)
-	if err != nil {
+	if _, err := run.build(ctx); err != nil {
 		return "", err
 	}
-	size, err := artifactBytes(artifact)
-	if err != nil {
-		return "", err
+	plan := jobs.PublishPlan{
+		Generation: run.id, ValidatedAt: time.Now().Unix(), Source: run.sourceStamp,
+		Duration: int64(time.Since(start).Seconds()), Fingerprint: run.signature,
 	}
-	if err := progress.Step("publish", "Publishing the new generation"); err != nil {
-		return "", err
+	if current.Current != nil {
+		plan.Base = current.Current.ID
 	}
-	g := jobs.Generation{ID: run.id, Built: time.Now().Unix(), Source: run.sourceStamp, Duration: int64(time.Since(start).Seconds()), Bytes: size, Fingerprint: run.signature}
 	for _, region := range run.regions {
-		g.Regions = append(g.Regions, region.Properties.Name)
+		plan.Regions = append(plan.Regions, region.Properties.Name)
 	}
-	if err := b.Publish(ctx, job.Dataset, artifact, g); err != nil {
-		return "", err
+	if err := progress.CheckpointPublish(dir, plan); err != nil {
+		return "", fmt.Errorf("recording validated output: %w", err)
 	}
-	return "Published " + job.Dataset + " generation " + g.ID, nil
+	return b.publishValidated(ctx, job.Dataset, dir, plan, progress)
 }
 
 func (b *Builder) prepare(ctx context.Context, job jobs.Job, dir string, log io.Writer, now time.Time) (*run, error) {

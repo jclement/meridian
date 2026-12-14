@@ -56,9 +56,15 @@ wait_health() {
   done
 }
 operator() { request -b "$scratch/cookies" "$@"; }
+fixture_sql() {
+  compose run --rm --no-deps --entrypoint spatialite worker \
+    -batch -bail -cmd '.timeout 5000' /data/meridian.db "$1" >/dev/null
+}
+
 build_dataset() {
   name=$1
-  job=$(operator -X POST "$MERIDIAN_PUBLIC_URL/admin/api/datasets/$name/build" | jq -er '.id')
+  job=$(compose exec -T gateway meridian admin build "$name")
+  retry_pending=${2:-false}
   printf 'Building %s in job %s\n' "$name" "$job"
   attempts=0
   while [ "$attempts" -lt 240 ]; do
@@ -72,9 +78,35 @@ build_dataset() {
           and .step_started > 0 and .progress_updated >= .step_started
           and .progress_total == null and .eta == null
         ' >/dev/null
+        if [ "$name" = elevation ]; then
+          test "$retry_pending" = false
+          test -n "${kept_digest:-}"
+          test "$(compose exec -T worker sha256sum /data/elevation/current/terrain.pmtiles | cut -d ' ' -f 1)" = "$kept_digest"
+          compose exec -T worker cat "/data/builds/$job/job.log" > "$scratch/elevation.log"
+          test "$(grep -c '] build$' "$scratch/elevation.log")" -eq 1
+          test "$(grep -c '] validate$' "$scratch/elevation.log")" -eq 1
+          grep -q 'Retrying publication of validated output' "$scratch/elevation.log"
+          printf 'Retried job %s with the original validated terrain archive.\n' "$job"
+        fi
         printf '%s\n' "$response" | jq -r '.message'
         return 0 ;;
-      failed|cancelled) printf '%s\n' "$response" | jq -r '.message'; return 1 ;;
+      failed)
+        if [ "$retry_pending" = true ]; then
+          printf '%s\n' "$response" | jq -e '
+            .step == "publish" and .retryable
+            and (.message | contains("fixture blocked publication"))
+            and (.message | contains("Validated artifacts were kept"))
+          ' >/dev/null
+          kept_digest=$(compose exec -T worker sha256sum "/data/builds/$job/elevation/terrain.pmtiles" | cut -d ' ' -f 1)
+          test -n "$kept_digest"
+          fixture_sql 'DROP TRIGGER fail_elevation_publish'
+          test "$(compose exec -T gateway meridian admin retry-publish "$job")" = "$job"
+          retry_pending=false
+        else
+          printf '%s\n' "$response" | jq -r '.message'
+          return 1
+        fi ;;
+      cancelled) printf '%s\n' "$response" | jq -r '.message'; return 1 ;;
     esac
     attempts=$((attempts+1))
     sleep 5
@@ -94,8 +126,12 @@ jq -nc --arg password "$MERIDIAN_ADMIN_PASSWORD" '{username:"admin",password:$pa
   request -c "$scratch/cookies" -H 'Content-Type: application/json' --data-binary @- "$MERIDIAN_PUBLIC_URL/admin/api/login" >/dev/null
 operator -X PUT -H 'Content-Type: application/json' -d '{"ids":["monaco"]}' "$MERIDIAN_PUBLIC_URL/admin/api/coverage" | jq -e '.ids == ["monaco"]'
 key=$(compose exec -T gateway meridian admin create-key --name tiny-extract --groups tiles,routing,elevation)
+fixture_sql "CREATE TRIGGER fail_elevation_publish BEFORE INSERT ON generations WHEN NEW.dataset='elevation'
+  BEGIN SELECT RAISE(ABORT,'fixture blocked publication'); END"
 compose up -d worker
-for dataset in elevation basemap routing; do build_dataset "$dataset"; done
+build_dataset elevation true
+build_dataset basemap
+build_dataset routing
 wait_health readyz
 operator "$MERIDIAN_PUBLIC_URL/admin/api/datasets" | jq -c 'map({name, bytes: .current.bytes, duration_seconds: .current.duration_seconds})'
 request -H "Authorization: Bearer $key" "$MERIDIAN_PUBLIC_URL/tiles/basemap.json" | jq -e '.tilejson=="3.0.0" and (.coverage.coordinates | length)>0'

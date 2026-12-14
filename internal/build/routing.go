@@ -38,12 +38,6 @@ func (r *run) routing(ctx context.Context) (string, error) {
 	if err := r.buildGraph(ctx, output, buildConfig); err != nil {
 		return "", err
 	}
-	if err := r.progress.Step("validate", "Validating the routing output"); err != nil {
-		return "", err
-	}
-	if err := r.validateRouting(ctx, output, config); err != nil {
-		return "", err
-	}
 	active := filepath.Join(r.config.DataDir, "valhalla", "current")
 	if err := r.writeRoutingConfig(config, active, buildConfig, "tcp://0.0.0.0:8002"); err != nil {
 		return "", err
@@ -51,7 +45,16 @@ func (r *run) routing(ctx context.Context) (string, error) {
 	if err := os.RemoveAll(filepath.Join(output, "tiles")); err != nil {
 		return "", err
 	}
-	return output, r.writeCoverage(filepath.Join(output, "valhalla_tiles.tar"))
+	if err := r.writeCoverage(filepath.Join(output, "valhalla_tiles.tar")); err != nil {
+		return "", err
+	}
+	if err := r.progress.Step("validate", "Validating the routing output"); err != nil {
+		return "", err
+	}
+	if err := r.validateRouting(ctx, output, config); err != nil {
+		return "", err
+	}
+	return output, nil
 }
 
 func object(parent map[string]any, key string) map[string]any {

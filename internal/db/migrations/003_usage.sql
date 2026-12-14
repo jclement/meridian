@@ -25,4 +25,4 @@ CREATE TABLE origin_country_daily (
     day INTEGER NOT NULL, country TEXT NOT NULL, requests INTEGER NOT NULL,
     PRIMARY KEY(day,country)
 ) WITHOUT ROWID;
-INSERT INTO settings VALUES ('usage_retention_days','90'), ('heat_retention_days','365');
+INSERT INTO settings (name,value) VALUES ('usage_retention_days','90'), ('heat_retention_days','365');

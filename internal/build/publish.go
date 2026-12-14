@@ -82,14 +82,13 @@ func (p Publisher) Publish(ctx context.Context, dataset, staged string, g jobs.G
 	if err := p.Store.RegisterGeneration(ctx, dataset, g); err != nil {
 		return err
 	}
-	if err := os.Rename(staged, filepath.Join(dir, target)); err != nil {
+	if err := moveArtifact(staged, filepath.Join(dir, target), false); err != nil {
 		return err
 	}
-	if _, err := os.Stat(staged + geo.CoverageSuffix); err == nil {
-		if err := os.Rename(staged+geo.CoverageSuffix, filepath.Join(dir, target)+geo.CoverageSuffix); err != nil {
-			return err
-		}
-	} else if !os.IsNotExist(err) {
+	if err := moveArtifact(staged+geo.CoverageSuffix, filepath.Join(dir, target)+geo.CoverageSuffix, true); err != nil {
+		return err
+	}
+	if err := syncDirectory(filepath.Dir(staged)); err != nil {
 		return err
 	}
 	if err := syncDirectory(dir); err != nil {
@@ -102,6 +101,113 @@ func (p Publisher) Publish(ctx context.Context, dataset, staged string, g jobs.G
 		slog.Warn("pruning old generations", "dataset", dataset, "error", err)
 	}
 	return nil
+}
+
+// moveArtifact resumes a rename interrupted before activation and never overwrites a destination.
+func moveArtifact(src, dst string, optional bool) error {
+	_, sourceErr := os.Lstat(src)
+	_, destErr := os.Lstat(dst)
+	switch {
+	case sourceErr == nil && destErr == nil:
+		return fmt.Errorf("publish destination already exists: %s", dst)
+	case sourceErr == nil && os.IsNotExist(destErr):
+		return os.Rename(src, dst)
+	case os.IsNotExist(sourceErr) && (destErr == nil || optional && os.IsNotExist(destErr)):
+		return nil
+	default:
+		return errors.Join(sourceErr, destErr)
+	}
+}
+
+func stagedArtifact(dir, dataset string) string {
+	if dataset == "basemap" {
+		return filepath.Join(dir, "basemap.pmtiles")
+	}
+	return filepath.Join(dir, dataset)
+}
+
+func (b *Builder) publishValidated(ctx context.Context, dataset, stage string, plan jobs.PublishPlan, progress *jobs.Reporter) (string, error) {
+	if !validPublishGeneration(plan.Generation) {
+		return "", fmt.Errorf("invalid retained generation ID")
+	}
+	if plan.Expired(time.Now()) {
+		return "", fmt.Errorf("the original publish retention period ended")
+	}
+	if err := progress.Step("publish", "Publishing the new generation"); err != nil {
+		return "", err
+	}
+	current, err := b.Store.Dataset(ctx, dataset)
+	if err != nil {
+		return "", err
+	}
+	if plan.SupersededBy(current.Current) {
+		return "", fmt.Errorf("a newer generation is already published")
+	}
+	staged := stagedArtifact(stage, dataset)
+	sizePath := staged
+	if _, err := os.Lstat(staged); os.IsNotExist(err) {
+		dir, target := b.location(dataset, plan.Generation)
+		sizePath = filepath.Join(dir, target)
+	} else if err != nil {
+		return "", err
+	}
+	size, err := artifactBytes(sizePath)
+	if err != nil {
+		return "", err
+	}
+	g := jobs.Generation{ID: plan.Generation, Built: plan.ValidatedAt, Source: plan.Source, Duration: plan.Duration,
+		Bytes: size, Fingerprint: plan.Fingerprint, Regions: plan.Regions}
+	if err := b.Publish(ctx, dataset, staged, g); err != nil {
+		return "", err
+	}
+	return "Published " + dataset + " generation " + g.ID, nil
+}
+
+// DiscardPublish removes a retained artifact already moved out of the build directory.
+func (p Publisher) DiscardPublish(ctx context.Context, job jobs.Job, stage string) error {
+	id := job.PublishPlan.Generation
+	if !validPublishGeneration(id) {
+		return fmt.Errorf("invalid retained generation ID")
+	}
+	catalog, err := p.Store.Dataset(ctx, job.Dataset)
+	if err != nil {
+		return err
+	}
+	for _, generation := range []*jobs.Generation{catalog.Current, catalog.Previous} {
+		if generation != nil && generation.ID == id {
+			return nil
+		}
+	}
+	dir, target := p.location(job.Dataset, id)
+	link, err := os.Readlink(filepath.Join(dir, "current"))
+	if link == target {
+		return nil
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	registered, err := p.Store.Generation(ctx, job.Dataset, id)
+	if err != nil || registered == nil {
+		return err
+	}
+	// If the source still exists, a colliding destination was never moved by this job.
+	staged := stagedArtifact(stage, job.Dataset)
+	for _, suffix := range []string{"", geo.CoverageSuffix} {
+		if _, err := os.Lstat(staged + suffix); !os.IsNotExist(err) {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(dir, target) + suffix); err != nil {
+			return err
+		}
+	}
+	return p.Store.ForgetGeneration(ctx, job.Dataset, id)
+}
+
+func validPublishGeneration(id string) bool {
+	return id != "" && id != "." && id != ".." && filepath.Base(id) == id
 }
 
 // Rollback swaps the current and previous generations for the named dataset.

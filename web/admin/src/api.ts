@@ -41,6 +41,7 @@ export type Job = {
   id: number; dataset: string; action: string; state: string; scheduled: boolean
   step: string; message: string; queued: number; started?: number; finished?: number; cancel_requested: boolean
   progress_done: number; progress_total: number | null; progress_unit: string; progress_label: string
+  retryable?: boolean
   step_started: number | null; progress_updated: number | null; step_number: number; step_count: number; eta: number | null
 }
 export type Selection = { ids: string[] }

@@ -40,7 +40,7 @@ func TestQueueTransitions(t *testing.T) {
 	if err := store.startStep(t.Context(), first.ID, "publish", "Publishing", now.Unix()); err == nil {
 		t.Fatal("cancelled job reached publish")
 	}
-	if err := store.Finish(t.Context(), first.ID, "cancelled", "test"); err != nil {
+	if err := store.Finish(t.Context(), first.ID, "cancelled", "test", nil); err != nil {
 		t.Fatal(err)
 	}
 	second, err := store.Claim(t.Context())

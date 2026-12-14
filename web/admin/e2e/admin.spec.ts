@@ -56,6 +56,21 @@ test('sign in and manage the gateway at 375px', async ({ page }) => {
   await page.getByRole('button',{ name:'Build now' }).first().click()
   await expect(page.getByRole('dialog')).toContainText('Job #')
   await page.getByRole('button',{ name:'Close dialog' }).click()
+  await page.getByRole('button', { name: 'Read job 901 log' }).click()
+  const failedJob = page.getByRole('dialog', { name: /Job #901/ })
+  await expect(failedJob).toContainText('Validated artifacts were kept for retry.')
+  const retryURL = '/admin/api/datasets/basemap/build'
+  const crossOrigin = await page.request.post(retryURL, {
+    headers: { Origin: 'https://unrelated.example.org' }, data: { retry_publish: 901 },
+  })
+  expect(crossOrigin.status()).toBe(403)
+  const retryResponse = page.waitForResponse(response => new URL(response.url()).pathname === retryURL && response.request().method() === 'POST')
+  await failedJob.getByRole('button', { name: 'Retry publish' }).click()
+  const queued = await retryResponse
+  expect(queued.status()).toBe(202)
+  expect(await queued.json()).toMatchObject({ id: 901, state: 'queued', step: 'publish' })
+  await expect(failedJob).toContainText('Publish retry queued.')
+  await page.getByRole('button',{ name:'Close dialog' }).click()
   await navigation.getByRole('link',{ name:'Coverage' }).click()
   await expect(page.getByRole('region',{ name:'Geofabrik coverage picker' }).locator('canvas')).toBeVisible()
   await page.getByRole('checkbox',{ name:'Monaco' }).check()

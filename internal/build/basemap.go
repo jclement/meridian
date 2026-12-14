@@ -33,6 +33,9 @@ func (r *run) basemap(ctx context.Context) (string, error) {
 	if err := r.observeCommand(ctx, planetilerProgress(r.progress), "java", args...); err != nil {
 		return "", err
 	}
+	if err := r.writeCoverage(output); err != nil {
+		return "", err
+	}
 	if err := r.progress.Step("validate", "Validating the basemap output"); err != nil {
 		return "", err
 	}
@@ -50,7 +53,7 @@ func (r *run) basemap(ctx context.Context) (string, error) {
 	if err := validateVectorTile(archive); err != nil {
 		return "", err
 	}
-	return output, r.writeCoverage(output)
+	return output, nil
 }
 
 func validateVectorTile(archive *tiles.Archive) error {

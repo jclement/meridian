@@ -24,7 +24,7 @@ func TestProgressWritesAreThrottledAndFlushedBeforeStepReset(t *testing.T) {
 	}
 	if _, err := database.Exec(`CREATE TABLE progress_writes (step TEXT, done INTEGER);
 		CREATE TRIGGER track_progress AFTER UPDATE OF progress_done ON jobs BEGIN
-			INSERT INTO progress_writes VALUES (NEW.step, NEW.progress_done);
+			INSERT INTO progress_writes (step,done) VALUES (NEW.step, NEW.progress_done);
 		END`); err != nil {
 		t.Fatal(err)
 	}

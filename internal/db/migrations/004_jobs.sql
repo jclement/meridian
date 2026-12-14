@@ -32,7 +32,7 @@ CREATE TABLE jobs (
 );
 CREATE UNIQUE INDEX one_active_per_dataset ON jobs(dataset) WHERE state IN ('queued','running');
 CREATE UNIQUE INDEX one_running_job ON jobs(state) WHERE state='running';
-INSERT INTO settings VALUES
+INSERT INTO settings (name,value) VALUES
     ('coverage','["north-america"]'),
     ('route_max_locations','100'),
     ('route_max_distance_m','5000000'),

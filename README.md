@@ -92,6 +92,26 @@ The shared `./data` bind mount holds `meridian.db` and its WAL, downloaded input
 and build scratch and logs in `builds/`. Keep this mount on one local filesystem so
 generation renames stay atomic.
 
+Queue dataset refreshes and inspect the queue using the local CLI. Run these commands
+from the Compose directory. The worker processes one job at a time.
+
+```sh
+docker compose exec worker meridian admin build elevation
+docker compose exec worker meridian admin jobs --limit 10
+docker compose exec worker meridian admin datasets
+```
+
+`admin build` prints the queued job ID. The dataset names are `elevation`, `basemap` and
+`routing`. For an initial refresh, build them in that order. The optional
+`--action rollback` queues a switch to the previous generation. `jobs` and `datasets`
+also accept `--json`. The text reports show dates and ETAs in UTC.
+
+If publication fails after validation, fix the reported error and run
+`docker compose exec worker meridian admin retry-publish JOB_ID`, or open the failed job
+in the console and select **Retry publish**. This queues the same job ID for publication
+of the retained output. Retained work expires after seven days or when a newer generation
+of that dataset publishes. Job logs are available in the console.
+
 Use `docker compose ps` and `docker compose logs -f gateway worker valhalla tunnel` to
 inspect the stack. A healthy gateway with no public response points to the tunnel or DNS.
 If `/healthz` responds and `/readyz` returns 503, check the dataset status and Valhalla logs.

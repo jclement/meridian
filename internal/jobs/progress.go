@@ -21,11 +21,12 @@ type progressSample struct {
 
 // Reporter carries progress for one worker job. A zero total means the amount of work is unknown.
 type Reporter struct {
-	ctx   context.Context
-	store Store
-	id    int64
-	log   io.Writer
-	now   func() time.Time
+	ctx         context.Context
+	store       Store
+	id          int64
+	log         io.Writer
+	now         func() time.Time
+	publishPlan *PublishPlan
 
 	mu                        sync.Mutex
 	current                   progressSample

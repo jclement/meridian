@@ -271,7 +271,7 @@ func (s Store) SessionSecret(ctx context.Context, configured string) ([]byte, er
 	if configured != "" {
 		return []byte(configured), nil
 	}
-	if _, err := s.DB.ExecContext(ctx, "INSERT OR IGNORE INTO settings VALUES ('session_secret',?)", rand.Text()+rand.Text()); err != nil {
+	if _, err := s.DB.ExecContext(ctx, "INSERT OR IGNORE INTO settings (name,value) VALUES ('session_secret',?)", rand.Text()+rand.Text()); err != nil {
 		return nil, err
 	}
 	var secret string

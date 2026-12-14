@@ -45,7 +45,7 @@ func (r *run) packTerrain(ctx context.Context, vrt, destination string) error {
 	for name, value := range map[string]string{"name": "Copernicus GLO-90 terrain", "format": "webp", "type": "overlay", "version": "1",
 		"attribution": tiles.TerrainAttribution, "bounds": fmt.Sprintf("%f,%f,%f,%f", b[0], b[1], b[2], b[3]),
 		"center": fmt.Sprintf("%f,%f,8", center.X, center.Y), "minzoom": "0", "maxzoom": "11"} {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO metadata VALUES (?,?)", name, value); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO metadata (name,value) VALUES (?,?)", name, value); err != nil {
 			return err
 		}
 	}
@@ -111,14 +111,14 @@ func insertXYZ(ctx context.Context, tx *sql.Tx, dir, path string, patch terrainP
 	if z < terrainPatchZoom {
 		// This is the serial patch order: increasing x, then increasing y.
 		order := patch.x<<terrainPatchZoom | patch.y
-		_, err := tx.ExecContext(ctx, "INSERT INTO terrain_overviews VALUES (?,?,?,?,?)", z, x, row, order, body)
+		_, err := tx.ExecContext(ctx, "INSERT INTO terrain_overviews (zoom_level,tile_column,tile_row,patch,tile_data) VALUES (?,?,?,?,?)", z, x, row, order, body)
 		return err
 	}
 	body, err = opaqueTerrainTile(body)
 	if err != nil {
 		return fmt.Errorf("finalizing terrain tile %d/%d/%d: %w", z, x, y, err)
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO tiles VALUES (?,?,?,?)", z, x, row, body)
+	_, err = tx.ExecContext(ctx, "INSERT INTO tiles (zoom_level,tile_column,tile_row,tile_data) VALUES (?,?,?,?)", z, x, row, body)
 	return err
 }
 
@@ -155,7 +155,7 @@ func (r *run) mergeOverviews(ctx context.Context, tx *sql.Tx) error {
 		if err != nil {
 			return fmt.Errorf("merging terrain overview %d/%d/%d: %w", key.z, key.x, (1<<key.z)-1-key.row, err)
 		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO tiles VALUES (?,?,?,?)", key.z, key.x, key.row, body)
+		_, err = tx.ExecContext(ctx, "INSERT INTO tiles (zoom_level,tile_column,tile_row,tile_data) VALUES (?,?,?,?)", key.z, key.x, key.row, body)
 		return err
 	}, report)
 }

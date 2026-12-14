@@ -87,17 +87,29 @@ func (a admin) schedule(w http.ResponseWriter, r *http.Request) {
 
 func (a admin) queue(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		job, err := a.store.Queue(r.Context(), r.PathValue("name"), action)
+		name := r.PathValue("name")
+		if action == "build" && r.ContentLength != 0 {
+			var input struct {
+				RetryPublish int64 `json:"retry_publish"`
+			}
+			if !httpx.Decode(w, r, &input) {
+				return
+			}
+			if input.RetryPublish <= 0 {
+				httpx.Error(w, 400, "invalid_job", "Provide a positive job ID to retry publication.")
+				return
+			}
+			job, err := a.store.RetryPublish(r.Context(), input.RetryPublish, name)
+			reply(w, 202, job, err)
+			return
+		}
+		job, err := a.store.Queue(r.Context(), name, action)
 		reply(w, 202, job, err)
 	}
 }
 
 func (a admin) history(w http.ResponseWriter, r *http.Request) {
-	jobs, err := a.store.History(r.Context())
-	now := time.Now().Unix()
-	for i := range jobs {
-		jobs[i].describeProgress(now)
-	}
+	jobs, err := a.store.History(r.Context(), 100)
 	reply(w, 200, jobs, err)
 }
 
@@ -208,7 +220,7 @@ func reply(w http.ResponseWriter, status int, data any, err error) {
 		httpx.JSON(w, status, data)
 	case errors.Is(err, sql.ErrNoRows):
 		httpx.Error(w, 404, "not_found", "The requested job or dataset transition is unavailable.")
-	case errors.Is(err, ErrConflict):
+	case errors.Is(err, ErrConflict), errors.Is(err, ErrNotRetryable):
 		httpx.Error(w, 409, "conflict", err.Error())
 	default:
 		slog.Error("operator dataset request failed", "error", err)

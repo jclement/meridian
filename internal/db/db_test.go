@@ -16,7 +16,7 @@ func TestOpenReappliesNoMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Exec("INSERT INTO settings VALUES ('sample', 'kept')"); err != nil {
+	if _, err := database.Exec("INSERT INTO settings (name,value) VALUES ('sample', 'kept')"); err != nil {
 		t.Fatal(err)
 	}
 	database.Close()
@@ -48,7 +48,7 @@ func TestReaderDoesNotWaitForWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(t.Context(), "INSERT INTO settings VALUES ('uncommitted','value')"); err != nil {
+	if _, err := tx.ExecContext(t.Context(), "INSERT INTO settings (name,value) VALUES ('uncommitted','value')"); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -57,7 +57,7 @@ func TestReaderDoesNotWaitForWriter(t *testing.T) {
 	if err := reader.QueryRowContext(ctx, "SELECT count(*) FROM settings WHERE name='uncommitted'").Scan(&visible); err != nil || visible != 0 {
 		t.Fatalf("read pool could not read its WAL snapshot: %d %v", visible, err)
 	}
-	if _, err := reader.ExecContext(ctx, "INSERT INTO settings VALUES ('read-only','value')"); err == nil {
+	if _, err := reader.ExecContext(ctx, "INSERT INTO settings (name,value) VALUES ('read-only','value')"); err == nil {
 		t.Fatal("read pool accepted a write")
 	}
 }

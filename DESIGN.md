@@ -78,7 +78,7 @@ data/
   sources/                        downloaded inputs (cache, reusable between builds)
     osm/<extract>.osm.pbf
     dem/copernicus-90/<tile>.tif
-  builds/<job-id>/                scratch for an in-progress build; deleted on finish
+  builds/<job-id>/                scratch and retained validated output
   tiles/
     basemap/<generation>.pmtiles
     basemap/current -> <generation>.pmtiles
@@ -131,6 +131,12 @@ source hasn't changed and the dataset is current, a scheduled build is skipped a
 at a time (builds are RAM-hungry). A job that is `running` when the worker starts is marked
 failed on startup. Elevation skips the OSM merge step. A rollback has only the publish step.
 
+The local operator CLI uses the shared SQLite queue and catalog. `admin build DATASET`
+uses the same transition as the console, `admin jobs` reads progress and ETA, and
+`admin datasets` lists current and previous generations. A retained job is requeued
+under its original ID by `admin retry-publish JOB_ID`. The console passes the same
+operation to the existing session- and origin-protected dataset build POST.
+
 The worker stores each step's start time and the latest count, optional total, unit, label and
 sample time in the jobs row. It batches snapshots to one SQLite write per two seconds and
 flushes the latest sample before resetting progress at a step transition or finishing the job.
@@ -151,6 +157,16 @@ coverage and a known tile decodes; routing — start a temporary `valhalla_servi
 port (or use `valhalla_run_route`) and route between two points inside coverage;
 elevation — sample a known point and get a plausible value. Failure leaves `current`
 untouched.
+
+**Publish recovery:** the worker records the immutable generation and its build metadata
+immediately after validation. A filesystem checkpoint can recover the plan after a restart
+if SQLite could not record it. Publication retries resume durable moves and activate the
+same generation through the regular atomic pointer flip and catalog reconciliation.
+The worker retains validated work and excludes any partially moved artifact from normal
+pruning. It disables retry before deleting the retained output after seven days or after
+a newer generation of that dataset publishes. The retention sweep runs on startup,
+periodically while the worker is idle, and after successful publication. It protects
+current and previous generations. Unvalidated failures still discard build scratch.
 
 **Disk guard:** compare free space with the build's new allocations before downloading.
 Routing budgets for approximately two new graph copies and the PBF and merge scratch. The

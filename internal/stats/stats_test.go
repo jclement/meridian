@@ -2,11 +2,14 @@
 package stats
 
 import (
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jclement/meridian/internal/auth"
 	"github.com/jclement/meridian/internal/db"
 	"github.com/jclement/meridian/internal/geo"
+	"github.com/jclement/meridian/internal/jobs"
 )
 
 func TestUsageRollups(t *testing.T) {
@@ -64,5 +67,71 @@ func TestPublicUsageWindows(t *testing.T) {
 		public.RoutesComputed != 1 || public.ElevationSamples != 15 || len(public.Hourly) != 168 ||
 		public.Hourly[167].Requests != 2 || public.Hourly[155].Requests != 1 || public.Hourly[166].Requests != 0 {
 		t.Fatalf("incorrect totals: %+v", public)
+	}
+}
+
+func TestNamedColumnsWithFutureSchema(t *testing.T) {
+	ctx := t.Context()
+	database, err := db.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	rows, err := database.Query("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		tables = append(tables, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	for _, name := range tables {
+		if _, err := database.Exec(`ALTER TABLE "` + strings.ReplaceAll(name, `"`, `""`) + `" ADD COLUMN future_migration TEXT NOT NULL DEFAULT 'future'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	catalog := jobs.Store{DB: database}
+	generation := jobs.Generation{ID: "future-schema", Built: time.Now().Unix()}
+	if err := catalog.RegisterGeneration(ctx, "basemap", generation); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalog.Activate(ctx, "basemap", generation.ID); err != nil {
+		t.Fatal(err)
+	}
+	if item, err := catalog.Dataset(ctx, "basemap"); err != nil || item.Current == nil || item.Current.ID != generation.ID {
+		t.Fatalf("activated generation: %+v %v", item, err)
+	}
+	if _, err := catalog.Queue(ctx, "basemap", "build"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalog.Claim(ctx); err != nil {
+		t.Fatal(err)
+	}
+	access := auth.Store{DB: database}
+	if _, _, err := access.CreateKey(ctx, auth.KeyInput{Name: "Future schema", Groups: []string{"tiles"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := access.SessionSecret(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	usage := New(database, database)
+	now := time.Now()
+	usage.add(now, event{Group: "tiles", Country: "CA", Status: 200, Bytes: 42, Layer: "tiles", Cell: cell{1, 2}})
+	usage.add(now, event{Group: "routing", Country: "US", Status: 200, Bytes: 42, Layer: "routes", Cell: cell{2, 3}})
+	if err := usage.flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	view, err := usage.query(ctx, "24h", now)
+	if err != nil || len(view.Usage) != 2 || len(view.Tiles) != 1 || len(view.Routes) != 1 {
+		t.Fatalf("rollups on future schema: %+v %v", view, err)
 	}
 }

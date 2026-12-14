@@ -86,10 +86,21 @@ function JobLog({ job, onClose }: { job: Job; onClose: () => void }) {
   const [log, setLog] = useState('')
   const [streamStatus, setStreamStatus] = useState('')
   const [terminal, setTerminal] = useState<Job>()
+  const [attempt, setAttempt] = useState(0)
   const queries = useQueryClient()
   const cancel = useMutation({
     mutationFn: () => admin<Job>(`/jobs/${job.id}/cancel`, 'POST'),
     onSuccess: () => void queries.invalidateQueries({ queryKey: ['/jobs'] }),
+  })
+  const retry = useMutation({
+    mutationFn: () => admin<Job>(`/datasets/${job.dataset}/build`, 'POST', { retry_publish: job.id }),
+    onSuccess: queued => {
+      setTerminal(undefined)
+      setLog('')
+      setAttempt(previous => previous + 1)
+      queries.setQueryData<Job[]>(['/jobs'], jobs => jobs?.map(item => item.id === queued.id ? queued : item))
+      void queries.invalidateQueries({ queryKey: ['/jobs'] })
+    },
   })
   useEffect(() => {
     const events = new EventSource(`/admin/api/jobs/${job.id}/log`)
@@ -102,14 +113,15 @@ function JobLog({ job, onClose }: { job: Job; onClose: () => void }) {
       void queries.invalidateQueries({ queryKey: ['/jobs'] })
     })
     return () => events.close()
-  }, [job.id, queries])
-  const current = terminal ?? job
+  }, [job.id, job.queued, attempt, queries])
+  const current = terminal?.queued === job.queued && ['queued', 'running'].includes(job.state) ? terminal : job
   return <Modal title={`Job #${job.id} · ${title(job.dataset)}`} onClose={onClose}>
     <div className="toolbar"><Status state={current.state} />{current.state !== 'running' && <span className="muted">{current.step || 'Waiting for worker'}</span>}
+      {current.state === 'failed' && current.retryable && <button onClick={() => retry.mutate()} disabled={retry.isPending}>Retry publish</button>}
       {['queued','running'].includes(current.state) && current.step !== 'publish' && <button onClick={() => cancel.mutate()} disabled={cancel.isPending || current.cancel_requested}>{current.cancel_requested ? 'Cancelling…' : 'Cancel job'}</button>}
     </div>
     {current.state === 'running' && <JobProgress job={current} />}
-    <ErrorText error={cancel.error} />
+    <ErrorText error={cancel.error || retry.error} />
     {current.message && <p>{current.message}</p>}
     <pre className="job-log">{log || streamStatus || 'Waiting for log output…'}</pre>
   </Modal>

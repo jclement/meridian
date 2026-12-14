@@ -143,6 +143,9 @@ Operator sessions can read progress from `GET /admin/api/jobs` or the optional `
 on each entry in `GET /admin/api/datasets`. A null `progress_total` means the work is
 indeterminate. `step_started`, `progress_updated` and the optional current-phase `eta` are
 Unix seconds. Job logs stream at `GET /admin/api/jobs/{id}/log`.
+A failed job with `retryable: true` can be queued for publication using the existing
+`POST /admin/api/datasets/{name}/build` with JSON `{"retry_publish":123}`. The same admin
+session and origin checks apply. A successful request returns the original job ID.
 
 Read `DESIGN.md` first (architecture, decisions, data layout). Use `mise tasks` to discover
 commands and `mise run check` before calling work done. Go, one module, `modernc.org/sqlite`

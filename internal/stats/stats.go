@@ -179,13 +179,13 @@ func persistUsage(ctx context.Context, tx *sql.Tx, key usageBucket, count counte
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO origin_country_daily VALUES (?,?,?)
+	_, err = tx.ExecContext(ctx, `INSERT INTO origin_country_daily (day,country,requests) VALUES (?,?,?)
 		ON CONFLICT DO UPDATE SET requests=requests+excluded.requests`, key.Hour/daySeconds*daySeconds, key.Country, count.Requests)
 	return err
 }
 
 func persistHeat(ctx context.Context, tx *sql.Tx, key heatBucket, count int64) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO heat_hourly VALUES (?,?,?,?,?)
+	_, err := tx.ExecContext(ctx, `INSERT INTO heat_hourly (hour,layer,z8_x,z8_y,requests) VALUES (?,?,?,?,?)
 		ON CONFLICT DO UPDATE SET requests=requests+excluded.requests`, key.Hour, key.Layer, key.Cell.X, key.Cell.Y, count)
 	if err != nil {
 		return err
@@ -194,7 +194,7 @@ func persistHeat(ctx context.Context, tx *sql.Tx, key heatBucket, count int64) e
 	if key.Layer == "routes" {
 		table = "route_heat"
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO `+table+` VALUES (?,?,?,?)
+	_, err = tx.ExecContext(ctx, `INSERT INTO `+table+` (day,z8_x,z8_y,requests) VALUES (?,?,?,?)
 		ON CONFLICT DO UPDATE SET requests=requests+excluded.requests`, key.Hour/daySeconds*daySeconds, key.Cell.X, key.Cell.Y, count)
 	return err
 }

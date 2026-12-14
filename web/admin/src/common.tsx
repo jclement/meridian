@@ -1,6 +1,6 @@
 // Shared operator interface elements and the formatting used in status tables.
 import { AlertCircle, Inbox, X } from 'lucide-react'
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useId, useRef, type ReactNode } from 'react'
 
 export function formatNumber(value: number) {
   return new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(value)
@@ -55,9 +55,10 @@ export function Status({ state, children }: { state: string; children?: ReactNod
 
 export function Modal({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const heading = useId()
   useEffect(() => { dialog.current?.showModal() }, [])
-  return <dialog ref={dialog} onCancel={event => { event.preventDefault(); onClose() }} className="dialog">
-    <header className="panel-heading"><h2>{title}</h2><button aria-label="Close dialog" onClick={onClose}><X size={16} /></button></header>
+  return <dialog ref={dialog} aria-labelledby={heading} onCancel={event => { event.preventDefault(); onClose() }} className="dialog">
+    <header className="panel-heading"><h2 id={heading}>{title}</h2><button aria-label="Close dialog" onClick={onClose}><X size={16} /></button></header>
     <div className="dialog-content">{children}</div>
   </dialog>
 }

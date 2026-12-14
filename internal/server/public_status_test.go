@@ -51,8 +51,8 @@ func TestPublicStatusSnapshotAndSharedRateLimit(t *testing.T) {
 		UPDATE policies SET mode='public' WHERE grp='tiles';
 		INSERT INTO usage_hourly (hour,grp,status_class,country,requests,bytes,units)
 			VALUES ((unixepoch()/3600)*3600,'tiles',2,'XY',40,2048,37);
-		INSERT INTO tile_heat VALUES (0,1,2,345678);
-		INSERT INTO origin_country_daily VALUES (0,'PRIVATE-COUNTRY',100)`); err != nil {
+		INSERT INTO tile_heat (day,z8_x,z8_y,requests) VALUES (0,1,2,345678);
+		INSERT INTO origin_country_daily (day,country,requests) VALUES (0,'PRIVATE-COUNTRY',100)`); err != nil {
 		t.Fatal(err)
 	}
 	catalog := jobs.Store{DB: writer}
