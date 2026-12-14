@@ -48,7 +48,7 @@ Building your own style: use the TileJSON source
 `{{BASE_URL}}/fonts/{fontstack}/{range}.pbf?key=KEY`.
 
 3D terrain / hillshade: raster-DEM source
-`{{BASE_URL}}/tiles/terrain.json?key=KEY` (`encoding: "mapbox"`).
+`{{BASE_URL}}/tiles/terrain.json?key=KEY` (`encoding: "mapbox"`, `tileSize: 512` for the bundled builder output).
 
 Raw tiles: `GET /tiles/basemap/{z}/{x}/{y}.mvt` (also `.pbf`, z0–14), and
 `GET /tiles/terrain/{z}/{x}/{y}.png` or `.webp` (use the TileJSON template, z0–11).

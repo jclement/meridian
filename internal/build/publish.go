@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,7 +81,10 @@ func (p Publisher) Publish(ctx context.Context, dataset, staged string, g jobs.G
 	if err := p.activate(dataset, g.ID, dir, target); err != nil {
 		return err
 	}
-	return p.prune(ctx, dataset)
+	if err := p.prune(ctx, dataset); err != nil {
+		slog.Warn("pruning old generations", "dataset", dataset, "error", err)
+	}
+	return nil
 }
 
 // Rollback swaps the current and previous generations for the named dataset.

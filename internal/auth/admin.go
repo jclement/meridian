@@ -50,6 +50,7 @@ func (a *Admin) Register(mux *http.ServeMux) {
 	}))
 	mux.HandleFunc("GET /admin/api/keys", a.Require(a.keys))
 	mux.HandleFunc("POST /admin/api/keys", a.Require(a.createKey))
+	mux.HandleFunc("POST /admin/api/keys/import", a.Require(a.importKeys))
 	mux.HandleFunc("PUT /admin/api/keys/{id}", a.Require(a.updateKey))
 	mux.HandleFunc("GET /admin/api/access", a.Require(a.getPolicy))
 	mux.HandleFunc("PUT /admin/api/access", a.Require(a.savePolicy))

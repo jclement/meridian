@@ -2,6 +2,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Check, ClipboardCopy, Download, KeyRound, Pencil, Plus, Power } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
+import { KeyImport } from './key-import'
 import { admin, groups, type Group, type KeyCreated, type KeyInput, type KeyRecord, type Usage, useAdmin } from './api'
 import { csv, dateTime, download, Empty, ErrorText, formatNumber, Modal, PageHeading, Panel, Status, title, words } from './common'
 
@@ -11,6 +12,7 @@ export function Keys() {
   const [editing, setEditing] = useState<KeyRecord | 'new'>()
   const [secret, setSecret] = useState<KeyCreated>()
   const [disable, setDisable] = useState<KeyRecord>()
+  const [importing, setImporting] = useState(false)
   const queries = useQueryClient()
   const update = useMutation({
     mutationFn: (key: KeyRecord) => admin<KeyRecord>(`/keys/${key.id}`, 'PUT', { ...keyInput(key), enabled: false }),
@@ -23,8 +25,9 @@ export function Keys() {
       actions={<button className="primary" onClick={() => setEditing('new')}><Plus size={16} />Create key</button>} />
     <ErrorText error={query.error || update.error} />
     <Panel title="Credentials" actions={<div className="toolbar">
+      <button onClick={() => setImporting(true)}>Import</button>
       <button onClick={() => download('mapsrv-keys.json','application/json',JSON.stringify(keys,null,2))}><Download size={14} />JSON</button>
-      <button onClick={() => download('mapsrv-keys.csv','text/csv',csv([['Name','Prefix','Groups','Enabled','Requests per minute'],...keys.map(key => [key.name,key.prefix,key.groups.join(' '),String(key.enabled),key.rate_limit])]))}>CSV</button>
+      <button onClick={() => download('mapsrv-keys.csv','text/csv',csv([['Name','Prefix','Groups','Enabled','Requests per minute','Note','Origins','Expires'],...keys.map(key => [key.name,key.prefix,key.groups.join(' '),String(key.enabled),key.rate_limit,key.note,key.origins.join(' '),key.expires ?? ''])]))}>CSV</button>
     </div>}>
       {keys.length ? <div className="table-wrap"><table>
         <thead><tr><th>Name</th><th>Prefix</th><th>Groups</th><th>Limit / min</th><th>Last used</th><th>7-day activity</th><th>State</th><th>Actions</th></tr></thead>
@@ -41,6 +44,7 @@ export function Keys() {
         </tr>)}</tbody>
       </table></div> : <Empty>{query.isPending ? 'Loading keys…' : <button onClick={() => setEditing('new')}><KeyRound size={15} />Create the first API key</button>}</Empty>}
     </Panel>
+    {importing && <KeyImport onClose={() => setImporting(false)} />}
     {editing && <KeyForm record={editing === 'new' ? undefined : editing} onClose={() => setEditing(undefined)} onCreated={setSecret} />}
     {secret && <Secret value={secret} onClose={() => setSecret(undefined)} />}
     {disable && <Modal title={`Disable ${disable.name}?`} onClose={() => setDisable(undefined)}>

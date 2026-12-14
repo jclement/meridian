@@ -1,0 +1,67 @@
+# The tunnel is the production ingress. The services share only the bind-mounted data.
+name: mapsrv
+services:
+  gateway:
+    image: mapsrv:local
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        VERSION: ${MAPSRV_IMAGE_VERSION:-dev}
+    restart: unless-stopped
+    environment:
+      MAPSRV_ADMIN_PASSWORD: ${MAPSRV_ADMIN_PASSWORD:-}
+      MAPSRV_PUBLIC_URL: ${MAPSRV_PUBLIC_URL:-http://localhost:8080}
+      MAPSRV_LISTEN: ${MAPSRV_LISTEN:-:8080}
+      MAPSRV_DATA_DIR: /data
+      MAPSRV_VALHALLA_URL: ${MAPSRV_VALHALLA_URL:-http://valhalla:8002}
+      MAPSRV_TRUST_CLOUDFLARE: ${MAPSRV_TRUST_CLOUDFLARE:-false}
+      MAPSRV_SESSION_SECRET: ${MAPSRV_SESSION_SECRET:-}
+      MAPSRV_WORKER_THREADS: ${MAPSRV_WORKER_THREADS:-}
+      MAPSRV_WORKER_JAVA_XMX: ${MAPSRV_WORKER_JAVA_XMX:-16g}
+      MAPSRV_LOG_LEVEL: ${MAPSRV_LOG_LEVEL:-info}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ${MAPSRV_HOST_DATA_DIR:-./data}:/data
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -q -O /dev/null http://127.0.0.1:$${MAPSRV_LISTEN##*:}/healthz']
+      interval: 15s
+      timeout: 3s
+      retries: 4
+
+  worker:
+    image: mapsrv-worker:local
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.worker
+      args:
+        VERSION: ${MAPSRV_IMAGE_VERSION:-dev}
+    restart: unless-stopped
+    environment:
+      MAPSRV_DATA_DIR: /data
+      MAPSRV_WORKER_THREADS: ${MAPSRV_WORKER_THREADS:-}
+      MAPSRV_WORKER_JAVA_XMX: ${MAPSRV_WORKER_JAVA_XMX:-16g}
+      MAPSRV_LOG_LEVEL: ${MAPSRV_LOG_LEVEL:-info}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ${MAPSRV_HOST_DATA_DIR:-./data}:/data
+
+  valhalla:
+    image: ghcr.io/valhalla/valhalla:3.9.3
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/opt/mapsrv/valhalla-entrypoint"]
+    environment:
+      MAPSRV_VALHALLA_THREADS: ${MAPSRV_VALHALLA_THREADS:-2}
+    volumes:
+      - ${MAPSRV_HOST_DATA_DIR:-./data}:/data:ro
+      - ./valhalla-entrypoint:/opt/mapsrv/valhalla-entrypoint:ro
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.0
+    profiles: [tunnel]
+    restart: unless-stopped
+    command: [tunnel, --no-autoupdate, run]
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+
+  # Photon can be added on the same internal network when geocoding is enabled.

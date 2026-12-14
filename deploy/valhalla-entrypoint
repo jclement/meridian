@@ -1,0 +1,36 @@
+#!/bin/sh
+# Follow stable generation pointers and supervise Valhalla without the Docker socket.
+set -eu
+data=/data
+config="$data/valhalla/current/valhalla.json"
+child=''
+seen=''
+
+stop_child() {
+  if [ -n "$child" ]; then
+    kill "$child" 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
+    child=''
+  fi
+}
+trap 'stop_child; exit 0' TERM INT
+trap 'stop_child' EXIT
+
+while :; do
+  route=$(cat "$data/valhalla/GENERATION" 2>/dev/null || true)
+  elevation=$(readlink "$data/elevation/current" 2>/dev/null || true)
+  generation="$route:$elevation"
+  if [ "$generation" != "$seen" ]; then
+    stop_child
+    seen="$generation"
+  fi
+  if [ -n "$route" ] && [ -r "$config" ] && [ -r "$data/valhalla/current/valhalla_tiles.tar" ]; then
+    if [ -z "$child" ] || ! kill -0 "$child" 2>/dev/null; then
+      stop_child
+      valhalla_service "$config" "${MAPSRV_VALHALLA_THREADS:-2}" &
+      child=$!
+    fi
+  fi
+  sleep 2 &
+  wait "$!" || true
+done

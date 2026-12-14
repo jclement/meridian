@@ -1,5 +1,5 @@
 // One MapLibre component serves the public map, geographic usage and extract selection.
-import { Map as LibreMap, NavigationControl, type StyleSpecification, type GeoJSONSource } from 'maplibre-gl'
+import type { Map as LibreMap, StyleSpecification, GeoJSONSource } from 'maplibre-gl'
 import { useEffect, useRef, useState } from 'react'
 import type { FeatureCollection } from 'geojson'
 import type { HeatPoint, Regions } from './api'
@@ -71,16 +71,16 @@ export function MapPanel({ label, coverage, selected = [], tiles = [], routes = 
     if (!element) return
     let disposed = false
     const prefix = publicMap ? '' : '/admin/api/map'
-    void fetch(`${prefix}/tiles/basemap.json`).then(result => result.ok).catch(() => false).then(hasBasemap => {
+    void Promise.all([fetch(`${prefix}/tiles/basemap.json`).then(result => result.ok).catch(() => false), import('maplibre-gl')]).then(([hasBasemap, library]) => {
       if (disposed) return
       try {
-        const map = new LibreMap({
+        const map = new library.Map({
           container: element,
           style: hasBasemap ? `${prefix}/styles/dark/style.json` : fallback,
           center: [-97, 38], zoom: 1.65, minZoom: 0.5, maxZoom: 16, renderWorldCopies: false,
         })
         active.current = map
-        map.addControl(new NavigationControl({ showCompass: false }), 'top-right')
+        map.addControl(new library.NavigationControl({ showCompass: false }), 'top-right')
         map.on('style.load', () => {
           installLayers(map, hasBasemap)
           setReady(true)
@@ -95,7 +95,7 @@ export function MapPanel({ label, coverage, selected = [], tiles = [], routes = 
       } catch {
         setMapState('failed')
       }
-    })
+    }).catch(() => { if (!disposed) setMapState('failed') })
     return () => { disposed = true; active.current?.remove(); active.current = null }
   }, [publicMap])
 

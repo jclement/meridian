@@ -1,0 +1,17 @@
+.git
+.github
+node_modules
+**/node_modules
+/internal/server/static/admin
+/web/admin/dist
+/web/admin/playwright-report
+/web/admin/test-results
+/data
+/deploy/data
+/bin
+/dist
+.env
+**/.env
+**/.env.*
+!deploy/.env.sample
+mise.local.toml

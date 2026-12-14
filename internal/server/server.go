@@ -97,22 +97,23 @@ func New(cfg config.Config, version string, admin *auth.Admin, access *auth.Acce
 // Run listens until shutdown or a listener failure.
 func Run(ctx context.Context, address string, handler http.Handler) error {
 	server := &http.Server{Addr: address, Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-ctx.Done():
-			shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			if err := server.Shutdown(shutdown); err != nil {
-				_ = server.Close()
-			}
-		case <-done:
-		}
-	}()
+	listening := make(chan error, 1)
+	go func() { listening <- server.ListenAndServe() }()
 	slog.Info("gateway listening", "address", address)
-	if err := server.ListenAndServe(); err != http.ErrServerClosed {
-		return err
+	select {
+	case err := <-listening:
+		if err != http.ErrServerClosed {
+			return err
+		}
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdown); err != nil {
+			_ = server.Close()
+		}
+		if err := <-listening; err != http.ErrServerClosed {
+			return err
+		}
 	}
 	return nil
 }

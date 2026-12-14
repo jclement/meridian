@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"time"
 
 	"github.com/jclement/mapsrv/internal/geo"
@@ -102,7 +101,7 @@ func (r *run) buildGraph(ctx context.Context, output, config string) error {
 	if err := r.command(ctx, "valhalla_build_admins", "-c", config, r.pbf); err != nil {
 		return err
 	}
-	if err := r.command(ctx, "valhalla_build_tiles", "-c", config, "-t", strconv.Itoa(r.config.WorkerThreads), r.pbf); err != nil {
+	if err := r.command(ctx, "valhalla_build_tiles", "-c", config, r.pbf); err != nil {
 		return err
 	}
 	if err := r.command(ctx, "valhalla_build_extract", "-c", config); err != nil {

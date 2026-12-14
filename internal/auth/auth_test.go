@@ -4,6 +4,7 @@ package auth
 import (
 	"bytes"
 	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -94,5 +95,29 @@ func TestAdminLogin(t *testing.T) {
 	changed, err := NewAdmin(t.Context(), store, "new password", "", "https://maps.example.org", false)
 	if err != nil || changed.Valid(req) {
 		t.Fatalf("changed password did not invalidate the cookie: %v", err)
+	}
+}
+
+func TestKeyImportPreviewAndCreate(t *testing.T) {
+	store := testStore(t)
+	operator, err := NewAdmin(t.Context(), store, "password", "", "http://localhost:8080", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"format":"csv","content":"Name,Groups,Requests per minute\nNew key,tiles,42","dry_run":%s}`
+	for _, phase := range []struct {
+		dryRun                string
+		expectedStatus, count int
+	}{{"true", 200, 0}, {"false", 201, 1}} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "/admin/api/keys/import", strings.NewReader(fmt.Sprintf(payload, phase.dryRun)))
+		operator.importKeys(w, r)
+		keys, err := store.ListKeys(t.Context())
+		if err != nil || len(keys) != phase.count || w.Code != phase.expectedStatus {
+			t.Fatalf("import returned %d, keys %d: %s, %v", w.Code, len(keys), w.Body.String(), err)
+		}
+		if strings.Contains(w.Body.String(), `"secret"`) != (phase.count != 0) {
+			t.Fatalf("preview secret result: %s", w.Body.String())
+		}
 	}
 }

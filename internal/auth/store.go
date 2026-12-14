@@ -126,6 +126,14 @@ func encodeList(list []string) string {
 
 // CreateKey generates a new secret and returns it only after the hash is persisted.
 func (s Store) CreateKey(ctx context.Context, input KeyInput) (Key, string, error) {
+	return createKey(ctx, s.DB, input)
+}
+
+type keyWriter interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func createKey(ctx context.Context, database keyWriter, input KeyInput) (Key, string, error) {
 	if err := validateKey(&input); err != nil {
 		return Key{}, "", err
 	}
@@ -146,7 +154,7 @@ func (s Store) CreateKey(ctx context.Context, input KeyInput) (Key, string, erro
 	}
 	token := "msk_" + string(random)
 	hash := sha256.Sum256([]byte(token))
-	key, err := scanKey(s.DB.QueryRowContext(ctx, `INSERT INTO api_keys
+	key, err := scanKey(database.QueryRowContext(ctx, `INSERT INTO api_keys
 		(hash,prefix,name,note,groups_json,origins_json,rate_limit,enabled,created,expires)
 		VALUES (?,?,?,?,?,?,?,?,?,?) RETURNING `+keyColumns, hash[:], token[:8], input.Name, input.Note,
 		encodeList(input.Groups), encodeList(input.Origins), input.RateLimit, input.Enabled, time.Now().Unix(), input.Expires))

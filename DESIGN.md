@@ -286,6 +286,18 @@ For **North America** with the decisions above (vector only, no geocoder, 90 m D
 RAM (PMTiles and the Valhalla tar are memory-mapped; more RAM = more page cache = faster).
 Adding Photon later: +~60–100 GB disk, +8 GB RAM. 30 m DEM instead: +~200 GB.
 
+### Measured Monaco smoke build
+
+On 2026-12-14 the Docker worker built Geofabrik's Monaco extract with two worker threads
+and a 2 GiB Planetiler heap. The catalog recorded the following artifact sizes and elapsed
+build durations, including source retrieval and validation. These measurements cover Monaco.
+
+| Dataset | Artifact bytes (measured) | Build seconds (measured) |
+|---|---:|---:|
+| Elevation | 4,589,764 | 4 |
+| Basemap | 434,313 | 8 |
+| Routing | 8,189,275 | 21 |
+
 ## 11. Project layout (suggested)
 
 ```
@@ -361,3 +373,8 @@ docker/                Dockerfile (serve), Dockerfile.worker
 - The embedded React console uses session-authenticated same-origin map endpoints, so private
   datasets can be previewed without provisioning an API key. The public map is shown only
   when the tiles group is public. Coverage remains selectable by keyboard alongside MapLibre.
+- Compose exposes the gateway through the optional Cloudflare tunnel profile. For local
+  testing the stack gets a temporary loopback-only port. Worker and gateway images are built
+  separately, and the gateway image carries no dataset build tools.
+- Key exports contain metadata only. Imports support CSV and JSON preview, then create a
+  complete batch of fresh credentials in a single SQLite transaction.
