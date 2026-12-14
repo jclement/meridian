@@ -15,6 +15,7 @@ import (
 	"github.com/jclement/mapsrv/internal/config"
 	"github.com/jclement/mapsrv/internal/db"
 	"github.com/jclement/mapsrv/internal/server"
+	"github.com/jclement/mapsrv/internal/stats"
 	"github.com/jclement/mapsrv/internal/tiles"
 	"github.com/spf13/cobra"
 )
@@ -76,7 +77,12 @@ func serve(cmd *cobra.Command, cfg config.Config, database *sql.DB) error {
 	defer func() { cancel(); <-done }()
 	datasets := tiles.New(cfg.DataDir)
 	defer datasets.Close()
-	return server.Run(ctx, cfg.Listen, server.New(cfg, version, admin, access, datasets))
+	usage := stats.New(database)
+	usageCtx, stopUsage := context.WithCancel(context.Background())
+	usageDone := make(chan struct{})
+	go func() { defer close(usageDone); usage.Run(usageCtx) }()
+	defer func() { stopUsage(); <-usageDone }()
+	return server.Run(ctx, cfg.Listen, server.New(cfg, version, admin, access, datasets, usage))
 }
 
 func worker(cmd *cobra.Command, cfg config.Config, database *sql.DB) error {

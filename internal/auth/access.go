@@ -60,6 +60,13 @@ func (l *limiter) take(id string, rate int, now time.Time) int {
 }
 
 type accessContext struct{}
+type keyCollector struct{}
+
+// WithKeyCollector records the authenticated key for request accounting.
+func WithKeyCollector(r *http.Request, record func(int64)) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), keyCollector{}, record))
+}
+
 type Identity struct {
 	KeyID int64
 	Group string
@@ -183,7 +190,11 @@ func (a *Access) authorize(w http.ResponseWriter, r *http.Request, group string,
 		case err != nil:
 			storageError(w, err)
 			return
-		case !slices.Contains(key.Groups, group) || !originAllowed(browserOrigin(r), key.Origins):
+		}
+		if record, ok := r.Context().Value(keyCollector{}).(func(int64)); ok {
+			record(key.ID)
+		}
+		if !slices.Contains(key.Groups, group) || !originAllowed(browserOrigin(r), key.Origins) {
 			httpx.Error(w, 403, "forbidden", "This key cannot access the group from this origin.")
 			return
 		}

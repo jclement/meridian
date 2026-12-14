@@ -343,3 +343,6 @@ docker/                Dockerfile (serve), Dockerfile.worker
   overview geometry when needed and leaves legs and steps in Valhalla's OSRM format. Profiles
   return `samples` in input or resampled order. Missing samples are null in profiles and
   zero in the Open-Elevation adapter, matching that API's convention.
+- Rollup time buckets use UTC. Heat counts have a two-day hourly companion to support the
+  dashboard's 24-hour window. Daily heat and origin-country rows default to 365 days, and
+  hourly usage defaults to 90. Each flush commits both together and retries failed batches.

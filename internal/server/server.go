@@ -14,23 +14,36 @@ import (
 	"github.com/jclement/mapsrv/internal/elevation"
 	"github.com/jclement/mapsrv/internal/httpx"
 	"github.com/jclement/mapsrv/internal/routing"
+	"github.com/jclement/mapsrv/internal/stats"
 	"github.com/jclement/mapsrv/internal/styles"
 	"github.com/jclement/mapsrv/internal/tiles"
 )
 
 // New constructs the HTTP handler for a configured gateway.
-func New(cfg config.Config, version string, admin *auth.Admin, access *auth.Access, datasets *tiles.Tiles) http.Handler {
+func New(cfg config.Config, version string, admin *auth.Admin, access *auth.Access, datasets *tiles.Tiles, usage *stats.Aggregator) http.Handler {
 	mux := http.NewServeMux()
 	routingClient := routing.New(cfg.ValhallaURL)
 	if admin != nil {
 		admin.Register(mux)
+		if usage != nil {
+			usage.Register(mux, admin.Require)
+		}
 		if datasets != nil {
 			datasets.Register(mux, "/admin/api/map", "", admin.Require, true)
 			styles.Register(mux, "/admin/api/map", "", cfg.DataDir, admin.Require, true)
 		}
 	}
+	wrapGroup := func(group string) func(http.HandlerFunc) http.HandlerFunc {
+		return func(next http.HandlerFunc) http.HandlerFunc {
+			guarded := access.Guard(group, next)
+			if usage != nil {
+				return usage.Observe(group, cfg.TrustCloudflare, guarded)
+			}
+			return guarded
+		}
+	}
 	if datasets != nil && access != nil {
-		wrap := func(next http.HandlerFunc) http.HandlerFunc { return access.Guard("tiles", next) }
+		wrap := wrapGroup("tiles")
 		datasets.Register(mux, "", cfg.PublicURL.String(), wrap, false)
 		styles.Register(mux, "", cfg.PublicURL.String(), cfg.DataDir, wrap, false)
 		for _, path := range []string{"/tiles/", "/styles/", "/styles", "/fonts/", "/sprites/"} {
@@ -38,8 +51,8 @@ func New(cfg config.Config, version string, admin *auth.Admin, access *auth.Acce
 		}
 	}
 	if access != nil {
-		routingClient.Register(mux, func(next http.HandlerFunc) http.HandlerFunc { return access.Guard("routing", next) })
-		elevation.Register(mux, routingClient, func(next http.HandlerFunc) http.HandlerFunc { return access.Guard("elevation", next) })
+		routingClient.Register(mux, wrapGroup("routing"))
+		elevation.Register(mux, routingClient, wrapGroup("elevation"))
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok", "version": version})
