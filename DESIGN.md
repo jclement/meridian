@@ -154,8 +154,11 @@ sample time in the jobs row. It batches snapshots to one SQLite write per two se
 flushes the latest sample before resetting progress at a step transition or finishing the job.
 OSM downloads report bytes per extract using the GET response's content length when available.
 Elevation counts cached DEM cells at the start, then tracks downloads, HGT conversion, terrain
-patches and merged overviews. The subprocess log remains intact. Planetiler percentages come
-from its work counters. Valhalla labels six stages and shows tile-building counts or percentages
+patches and merged overviews. The subprocess log remains intact. Planetiler's first OSM pass
+has no total. Its second pass weights nodes, ways and relations at 25%, 60% and 15%, respectively,
+and labels the active element type. It redistributes the weight of any empty element type
+proportionately. Sort reports completed chunks. Archive progress uses encoded features, then
+shows indeterminate tile writing and PMTiles finalization. Valhalla labels six stages and shows tile-building counts or percentages
 when its log provides them. OSM merge, validation and publication have no numeric total.
 
 The admin API estimates the finish of the current measured phase from an exponentially
