@@ -27,11 +27,14 @@ test('sign in and manage the gateway at 375px', async ({ page }) => {
     const jobs: Job[] = await response.json()
     await route.fulfill({ json: [running, ...jobs] })
   })
+  // The basemap only draws once MapLibre's worker loads and requests a tile.
+  const basemapTile = page.waitForRequest(request => request.url().includes('/admin/api/map/tiles/basemap/'))
   await page.goto('/admin/')
   await page.getByLabel('Password').fill('local-browser-test-only')
   await page.getByRole('button', { name:'Sign in' }).click()
   await expect(page.getByRole('heading', { name:'Overview' })).toBeVisible()
   await expect(page.getByRole('region', { name:'Usage and dataset coverage map' })).toBeVisible()
+  await basemapTile
   await expect(page.getByRole('progressbar', { name: 'Routing job progress' })).toHaveAttribute('aria-valuenow', '42')
   await expect(page.getByText('Valhalla: building tiles (4/6)')).toBeVisible()
   await expect(page.getByText('Step 3 of 5')).toBeVisible()

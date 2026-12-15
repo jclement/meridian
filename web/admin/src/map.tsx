@@ -4,6 +4,9 @@ import { useEffect, useRef, useState } from 'react'
 import type { FeatureCollection } from 'geojson'
 import type { HeatPoint, Regions } from './api'
 import 'maplibre-gl/dist/maplibre-gl.css'
+// MapLibre 6 loads its worker from a file beside its own module; the bundler only
+// copies that file when it is imported as an asset.
+import workerURL from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url'
 
 const empty: FeatureCollection = { type: 'FeatureCollection', features: [] }
 const fallback: StyleSpecification = {
@@ -74,9 +77,12 @@ export function MapPanel({ label, coverage, selected = [], tiles = [], routes = 
     void Promise.all([fetch(`${prefix}/tiles/basemap.json`).then(result => result.ok).catch(() => false), import('maplibre-gl')]).then(([hasBasemap, library]) => {
       if (disposed) return
       try {
+        library.setWorkerUrl(workerURL)
         const map = new library.Map({
           container: element,
           style: hasBasemap ? `${prefix}/styles/dark/style.json` : fallback,
+          // The admin style points at same-origin paths; MapLibre needs absolute sprite URLs.
+          transformStyle: (_, next) => typeof next.sprite === 'string' ? { ...next, sprite: new URL(next.sprite, location.href).href } : next,
           center: [-97, 38], zoom: 1.65, minZoom: 0.5, maxZoom: 16, renderWorldCopies: false,
         })
         active.current = map
