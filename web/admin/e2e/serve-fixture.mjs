@@ -21,10 +21,11 @@ symlinkSync(id + '.pmtiles', join(dir, 'current'))
 const now = Math.floor(Date.now() / 1000)
 const database = new DatabaseSync(dbFile)
 const generation = database.prepare(`INSERT INTO generations
-  (dataset,id,built,source_timestamp,duration_seconds,bytes,fingerprint,region_names)
-  VALUES (?,?,?,?,?,?,?,?)`)
+  (dataset,id,built,source_timestamp,duration_seconds,bytes,fingerprint,region_names,source_hosts)
+  VALUES (?,?,?,?,?,?,?,?,?)`)
 for (const dataset of ['basemap', 'routing']) {
-  generation.run(dataset, id, now - 3600, now - 86400, 42, 1073741824, 'fixture', '["North America"]')
+  const sourceHosts = dataset === 'basemap' ? ['download.geofabrik.de', 'download.openstreetmap.fr'] : []
+  generation.run(dataset, id, now - 3600, now - 86400, 42, 1073741824, 'fixture', '["North America"]', JSON.stringify(sourceHosts))
   database.prepare('UPDATE datasets SET current_generation=?, next_run=? WHERE name=?').run(id, now + 86400, dataset)
 }
 database.exec("UPDATE policies SET mode='public' WHERE grp='tiles'")

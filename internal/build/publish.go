@@ -156,7 +156,7 @@ func (b *Builder) publishValidated(ctx context.Context, dataset, stage string, p
 		return "", err
 	}
 	g := jobs.Generation{ID: plan.Generation, Built: plan.ValidatedAt, Source: plan.Source, Duration: plan.Duration,
-		Bytes: size, Fingerprint: plan.Fingerprint, Regions: plan.Regions}
+		Bytes: size, Fingerprint: plan.Fingerprint, Regions: plan.Regions, SourceHosts: plan.SourceHosts}
 	if err := b.Publish(ctx, dataset, staged, g); err != nil {
 		return "", err
 	}

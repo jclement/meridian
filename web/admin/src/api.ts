@@ -35,7 +35,7 @@ export function useAdmin<T>(path: string, interval?: number | ((data: T | undefi
 export const groups = ['tiles', 'routing', 'elevation', 'geocode'] as const
 export type Group = typeof groups[number]
 export type Health = { status: string; version: string }
-export type Generation = { id: string; built: number; source_timestamp: number; duration_seconds: number; bytes: number }
+export type Generation = { id: string; built: number; source_timestamp: number; source_hosts?: string[]; duration_seconds: number; bytes: number }
 export type Dataset = { name: string; schedule: string; next_run: number; current?: Generation; previous?: Generation; running_job?: Job }
 export type Job = {
   id: number; dataset: string; action: string; state: string; scheduled: boolean

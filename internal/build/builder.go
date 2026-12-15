@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -44,6 +46,7 @@ type run struct {
 	pbf            string
 	mergePaths     []string
 	sourceStamp    int64
+	sourceHosts    []string
 	signature      string
 	downloadSizes  []int64
 	dem            []demCell
@@ -54,7 +57,9 @@ type run struct {
 
 // New binds the worker build tools to an installation.
 func New(cfg config.Config, store jobs.Store) *Builder {
-	return &Builder{cfg, geofabrik.New(cfg.DataDir), Publisher{cfg.DataDir, store}}
+	source := geofabrik.New(cfg.DataDir)
+	source.Mirrors = cfg.OSMMirrors
+	return &Builder{cfg, source, Publisher{cfg.DataDir, store}}
 }
 
 // Build executes or rolls back a dataset. Every physical artifact is validated before publish.
@@ -98,7 +103,7 @@ func (b *Builder) Build(ctx context.Context, job jobs.Job, dir string, log io.Wr
 		return "", err
 	}
 	plan := jobs.PublishPlan{
-		Generation: run.id, ValidatedAt: time.Now().Unix(), Source: run.sourceStamp,
+		Generation: run.id, ValidatedAt: time.Now().Unix(), Source: run.sourceStamp, SourceHosts: run.sourceHosts,
 		Duration: int64(time.Since(start).Seconds()), Fingerprint: run.signature,
 	}
 	if current.Current != nil {
@@ -156,6 +161,9 @@ func (b *Builder) sources(ctx context.Context, r *run) error {
 	}
 	var total int64
 	for _, region := range r.regions {
+		if mirror := b.Source.Mirrors[region.Properties.ID]; mirror != "" {
+			_, _ = fmt.Fprintf(r.log, "Using OSM mirror for %s: %s\n", region.Properties.ID, mirror)
+		}
 		size, err := b.Source.Size(ctx, region)
 		if err != nil {
 			return err
@@ -167,6 +175,7 @@ func (b *Builder) sources(ctx context.Context, r *run) error {
 		return err
 	}
 	parts := []string{"coverage-polygons-v2", r.job.Dataset, r.elevationID, r.coverage.AsText()}
+	hosts := make(map[string]struct{})
 	for i, region := range r.regions {
 		_, _ = fmt.Fprintln(r.log, "Checking source", region.Properties.Name)
 		allowance := r.downloadSizes[i] + max(25<<20, r.downloadSizes[i]/20)
@@ -183,15 +192,19 @@ func (b *Builder) sources(ctx context.Context, r *run) error {
 			return err
 		}
 		stamp := source.Timestamp
-		if value, err := r.capture(ctx, "osmium", "fileinfo", "-g", "header.option.osmosis_replication_timestamp", source.Path); err == nil {
+		if mirror := b.Source.Mirrors[region.Properties.ID]; mirror != "" {
+			parts = append(parts, region.Properties.ID+" mirror="+mirror)
+		} else if value, err := r.capture(ctx, "osmium", "fileinfo", "-g", "header.option.osmosis_replication_timestamp", source.Path); err == nil {
 			if parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(string(value))); err == nil {
 				stamp = parsed.Unix()
 			}
 		}
 		r.mergePaths = append(r.mergePaths, source.Path)
+		hosts[source.Host] = struct{}{}
 		r.sourceStamp = max(r.sourceStamp, stamp)
 		parts = append(parts, region.Properties.ID+"="+source.Digest)
 	}
+	r.sourceHosts = slices.Sorted(maps.Keys(hosts))
 	if r.job.Dataset == "routing" {
 		raw, _ := json.Marshal(r.limits)
 		parts = append(parts, "valhalla-matrix-limit-v2", string(raw))

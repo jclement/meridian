@@ -99,6 +99,7 @@ dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 .dark .status-running, .dark .status-queued { color: #e6b778; }
 .dataset-detail { padding: 10px 12px; display: grid; gap: 9px; }
 .dataset-detail .facts { padding-block: 6px; }
+.source-hosts { overflow-wrap: anywhere; }
 .job-progress { display: grid; gap: 4px; padding-block: 6px; font-size: 11px; }
 .job-progress-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; color: var(--muted); }
 .job-progress-line strong { color: var(--heading); }

@@ -86,6 +86,7 @@ func (r *run) demSources(ctx context.Context) error {
 		r.dem = append(r.dem, cell)
 	}
 	r.progress.Update(int64(len(cells)))
+	r.sourceHosts = []string{geofabrik.DEMHost}
 	r.signature = fingerprint(parts)
 	return nil
 }

@@ -106,6 +106,19 @@ docker compose exec worker meridian admin datasets
 `--action rollback` queues a switch to the previous generation. `jobs` and `datasets`
 also accept `--json`. The text reports show dates and ETAs in UTC.
 
+To use a faster OSM extract mirror, set `MERIDIAN_OSM_MIRRORS` in the Compose `.env` and
+recreate the gateway and worker to apply it.
+
+```dotenv
+MERIDIAN_OSM_MIRRORS=north-america=https://download.openstreetmap.fr/extracts/north-america-latest.osm.pbf
+```
+
+Use comma-separated `<geofabrik-region-id>=<https URL>` entries to configure more regions.
+The Geofabrik index still supplies coverage and polygons. Unlisted regions fetch their
+PBFs from Geofabrik. Each URL has its own download cache. Mirror source dates come from
+the mirror's `Last-Modified` header. The job log records the full mirror URL, and the
+published dataset detail shows its source hosts.
+
 If publication fails after validation, fix the reported error and run
 `docker compose exec worker meridian admin retry-publish JOB_ID`, or open the failed job
 in the console and select **Retry publish**. This queues the same job ID for publication
@@ -145,6 +158,7 @@ admin browser.
 | `MERIDIAN_WORKER_THREADS` | `8` | Worker tool concurrency |
 | `MERIDIAN_WORKER_JAVA_XMX` | `16g` | Planetiler Java heap, with headroom under the worker limit |
 | `MERIDIAN_WORKER_MEMORY_LIMIT` | `22g` in Compose | Worker container memory cap |
+| `MERIDIAN_OSM_MIRRORS` | Empty | Comma-separated Geofabrik region IDs and HTTPS PBF mirror URLs |
 | `MERIDIAN_LOG_LEVEL` | `info` | Structured log level |
 | `MERIDIAN_HOST_DATA_DIR` | `./data` relative to `deploy/` | Compose bind-mount source |
 | `MERIDIAN_SRC_DIR` | `..` | Source checkout relative to the Compose file |

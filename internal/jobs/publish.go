@@ -26,6 +26,7 @@ type PublishPlan struct {
 	Base        string   `json:"base"`
 	ValidatedAt int64    `json:"validated_at"`
 	Source      int64    `json:"source"`
+	SourceHosts []string `json:"source_hosts,omitempty"`
 	Duration    int64    `json:"duration"`
 	Fingerprint string   `json:"fingerprint"`
 	Regions     []string `json:"regions"`

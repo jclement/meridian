@@ -24,6 +24,7 @@ const indexURL = "https://download.geofabrik.de/index-v1.json"
 type Client struct {
 	Dir       string
 	HTTP      *http.Client
+	Mirrors   map[string]string
 	indexOnce sync.Once
 	indexGate chan struct{}
 }

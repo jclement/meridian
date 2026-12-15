@@ -30,8 +30,10 @@ type coverageInput struct {
 }
 
 // Register mounts the operator's datasets, queue, schedules, limits and coverage APIs.
-func Register(mux *http.ServeMux, wrap func(http.HandlerFunc) http.HandlerFunc, store Store, dir string) {
-	a := admin{store: store, dir: dir, index: geofabrik.New(dir)}
+func Register(mux *http.ServeMux, wrap func(http.HandlerFunc) http.HandlerFunc, store Store, dir string, mirrors map[string]string) {
+	index := geofabrik.New(dir)
+	index.Mirrors = mirrors
+	a := admin{store: store, dir: dir, index: index}
 	mux.HandleFunc("GET /admin/api/datasets", wrap(a.datasets))
 	mux.HandleFunc("PUT /admin/api/datasets/{name}/schedule", wrap(a.schedule))
 	mux.HandleFunc("POST /admin/api/datasets/{name}/build", wrap(a.queue("build")))

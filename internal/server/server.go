@@ -32,7 +32,7 @@ func New(ctx context.Context, cfg config.Config, version string, admin *auth.Adm
 		mux.HandleFunc("GET /admin/api/system", admin.Require(systemStatus(cfg, version, routingClient)))
 
 		if catalog.DB != nil {
-			jobs.Register(mux, admin.Require, catalog, cfg.DataDir)
+			jobs.Register(mux, admin.Require, catalog, cfg.DataDir, cfg.OSMMirrors)
 		}
 		if usage != nil {
 			usage.Register(mux, admin.Require)

@@ -20,6 +20,7 @@ type Source struct {
 	Digest    string
 	Timestamp int64
 	Bytes     int64
+	Host      string
 }
 
 type validator struct {
@@ -34,7 +35,10 @@ func sourceRequest(ctx context.Context, method, address, etag, modified string) 
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "meridian/1 (Geofabrik extract cache)")
+	if req.URL.Scheme != "https" || req.URL.Hostname() == "" || req.URL.User != nil {
+		return nil, fmt.Errorf("invalid HTTPS source URL")
+	}
+	req.Header.Set("User-Agent", "meridian/1 (OSM extract cache)")
 	if etag != "" {
 		req.Header.Set("If-None-Match", etag)
 	}
@@ -44,17 +48,38 @@ func sourceRequest(ctx context.Context, method, address, etag, modified string) 
 	return req, nil
 }
 
-// Size asks Geofabrik for the current compressed download length.
-func (c *Client) Size(ctx context.Context, region Region) (int64, error) {
+func (c *Client) extract(region Region) (string, *http.Client, error) {
+	if mirror := c.Mirrors[region.Properties.ID]; mirror != "" {
+		client := *c.HTTP
+		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("OSM mirror exceeded the redirect limit")
+			}
+			if req.URL.Scheme != "https" || req.URL.Hostname() == "" || req.URL.User != nil {
+				return fmt.Errorf("OSM mirror redirected outside HTTPS or supplied credentials")
+			}
+			return nil
+		}
+		return mirror, &client, nil
+	}
 	address := region.Properties.URLs["pbf"]
 	if !sourceURL(address) {
-		return 0, fmt.Errorf("invalid extract URL")
+		return "", nil, fmt.Errorf("invalid extract URL")
+	}
+	return address, c.HTTP, nil
+}
+
+// Size asks the configured extract source for its current compressed download length.
+func (c *Client) Size(ctx context.Context, region Region) (int64, error) {
+	address, client, err := c.extract(region)
+	if err != nil {
+		return 0, err
 	}
 	req, err := sourceRequest(ctx, http.MethodHead, address, "", "")
 	if err != nil {
 		return 0, err
 	}
-	return sourcehttp.Fetch(c.HTTP, req, func(res *http.Response) (int64, error) {
+	return sourcehttp.Fetch(client, req, func(res *http.Response) (int64, error) {
 		if res.StatusCode != http.StatusOK || res.ContentLength <= 0 {
 			return 0, fmt.Errorf("extract size unavailable for %s (HTTP %d)", region.Properties.ID, res.StatusCode)
 		}
@@ -64,9 +89,9 @@ func (c *Client) Size(ctx context.Context, region Region) (int64, error) {
 
 // Download atomically refreshes the cached PBF and returns its content fingerprint.
 func (c *Client) Download(ctx context.Context, region Region, limit int64, progress func(done, total int64)) (Source, error) {
-	address := region.Properties.URLs["pbf"]
-	if !sourceURL(address) {
-		return Source{}, fmt.Errorf("invalid extract URL")
+	address, client, err := c.extract(region)
+	if err != nil {
+		return Source{}, err
 	}
 	hash := sha256.Sum256([]byte(address))
 	dir := filepath.Join(c.Dir, "sources", "osm")
@@ -84,7 +109,7 @@ func (c *Client) Download(ctx context.Context, region Region, limit int64, progr
 	if err != nil {
 		return Source{}, err
 	}
-	fresh, err := sourcehttp.Fetch(c.HTTP, req, func(res *http.Response) (validator, error) {
+	fresh, err := sourcehttp.Fetch(client, req, func(res *http.Response) (validator, error) {
 		if res.StatusCode == http.StatusNotModified && old.Digest != "" {
 			return old, nil
 		}
@@ -96,16 +121,16 @@ func (c *Client) Download(ctx context.Context, region Region, limit int64, progr
 	if err != nil {
 		return Source{}, fmt.Errorf("downloading %s: %w", region.Properties.ID, err)
 	}
-	return source(path, fresh), nil
+	return source(path, req.URL.Hostname(), fresh), nil
 }
 
-func source(path string, v validator) Source {
+func source(path, host string, v validator) Source {
 	modified, _ := http.ParseTime(v.Modified)
 	stamp := modified.Unix()
 	if modified.IsZero() {
 		stamp = 0
 	}
-	return Source{Path: path, Digest: v.Digest, Timestamp: stamp, Bytes: v.Bytes}
+	return Source{Path: path, Digest: v.Digest, Timestamp: stamp, Bytes: v.Bytes, Host: host}
 }
 
 func saveDownload(path string, res *http.Response, limit int64, progress func(done, total int64)) (validator, error) {

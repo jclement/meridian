@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -17,6 +18,7 @@ type Config struct {
 	Listen, DataDir, WorkerJavaHeap string
 	TrustCloudflare                 bool
 	WorkerThreads                   int
+	OSMMirrors                      map[string]string
 	LogLevel                        slog.Level
 }
 
@@ -40,6 +42,9 @@ func Load() (Config, error) {
 	if cfg.ValhallaURL, err = parseURL("MERIDIAN_VALHALLA_URL", "http://valhalla:8002"); err != nil {
 		return cfg, err
 	}
+	if cfg.OSMMirrors, err = parseOSMMirrors(os.Getenv("MERIDIAN_OSM_MIRRORS")); err != nil {
+		return cfg, err
+	}
 	cfg.WorkerThreads, err = strconv.Atoi(env("MERIDIAN_WORKER_THREADS", "8"))
 	if err != nil || cfg.WorkerThreads < 1 {
 		return cfg, fmt.Errorf("MERIDIAN_WORKER_THREADS must be a positive integer")
@@ -52,6 +57,31 @@ func Load() (Config, error) {
 		return cfg, fmt.Errorf("MERIDIAN_LOG_LEVEL: %w", err)
 	}
 	return cfg, nil
+}
+
+var regionID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$`)
+
+func parseOSMMirrors(value string) (map[string]string, error) {
+	if strings.TrimSpace(value) == "" {
+		return nil, nil
+	}
+	mirrors := make(map[string]string)
+	for entry := range strings.SplitSeq(value, ",") {
+		id, address, ok := strings.Cut(entry, "=")
+		id, address = strings.TrimSpace(id), strings.TrimSpace(address)
+		if !ok || !regionID.MatchString(id) {
+			return nil, fmt.Errorf("MERIDIAN_OSM_MIRRORS entry %q must be <geofabrik-region-id>=<https URL>", entry)
+		}
+		parsed, err := url.Parse(address)
+		if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || strings.Contains(address, "#") {
+			return nil, fmt.Errorf("MERIDIAN_OSM_MIRRORS entry %q must use an absolute HTTPS URL without credentials or a fragment", entry)
+		}
+		if _, exists := mirrors[id]; exists {
+			return nil, fmt.Errorf("MERIDIAN_OSM_MIRRORS entry %q repeats region %q", entry, id)
+		}
+		mirrors[id] = parsed.String()
+	}
+	return mirrors, nil
 }
 
 func env(name, fallback string) string {

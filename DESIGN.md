@@ -121,13 +121,21 @@ building elevation first is the default order for a full refresh.
 
 **Freshness:** each dataset has a schedule (cron expression, default monthly, 1st at 03:00
 local), a "build now" button, and shows: current generation, OSM data timestamp (from the PBF
-header `osmosis_replication_timestamp`, or the Geofabrik index date), build duration, size on
-disk, and age. Geofabrik downloads are conditional (ETag / `If-Modified-Since`); if the
-source hasn't changed and the dataset is current, a scheduled build is skipped and logged.
-Geofabrik and Copernicus source requests retry timeouts, broken connections, HTTP 408/429,
+header `osmosis_replication_timestamp` or the download's `Last-Modified`), build duration, size on
+disk, and age. OSM downloads are conditional (ETag / `If-Modified-Since`) and cached by URL.
+If the source hasn't changed and the dataset is current, a scheduled build is skipped and logged.
+Geofabrik, mirror and Copernicus source requests retry timeouts, broken connections, HTTP 408/429,
 and server errors up to five attempts. Delays grow exponentially with jitter and honor
 `Retry-After` within a five-minute wait budget. A job logs each retry, and cancellation
 interrupts requests and waits. Interrupted transfers discard their incomplete temporary file.
+
+`MERIDIAN_OSM_MIRRORS` maps Geofabrik region IDs to HTTPS PBF URLs for size checks and
+downloads. The gateway and worker validate entry syntax at startup and resolve selected IDs
+using the usual Geofabrik index and coverage polygons. Mirrors give their source timestamp
+through `Last-Modified`. The job logs the configured mirror URL. The build fingerprint
+includes any mirror URLs so a source switch can publish updated provenance even when
+the extract contents match. Generation metadata records the unique source hostnames
+for the admin dataset detail.
 
 **Jobs** table: queued → running → succeeded / failed / cancelled, with numbered steps
 (`download`, `merge`, `build`, `validate`, `publish`), a log file under

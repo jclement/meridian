@@ -41,6 +41,8 @@ test('sign in and manage the gateway at 375px', async ({ page }) => {
 
   const navigation = page.getByRole('navigation', { name:'Operator navigation' })
   await navigation.getByRole('link',{ name:'Datasets' }).click()
+  await expect(page.getByText('Source hosts', { exact: true })).toBeVisible()
+  await expect(page.getByText('download.geofabrik.de, download.openstreetmap.fr', { exact: true })).toBeVisible()
   const progress = page.getByRole('progressbar', { name: 'Routing job progress' })
   await expect(progress).toHaveAttribute('aria-valuenow', '42')
   await expect(page.getByText('42 / 100 tiles')).toBeVisible()

@@ -30,6 +30,7 @@ export function Datasets() {
     <div className="dataset-grid">{datasets.data?.map(dataset => <Panel key={dataset.name} title={title(dataset.name)} actions={<Status state={dataset.current ? 'succeeded' : 'pending'}>{dataset.current ? 'Published' : 'Pending'}</Status>}>
       <div className="dataset-detail"><code>{dataset.current?.id ?? 'Awaiting first build'}</code>
         <dl className="facts"><dt>Source age</dt><dd>{age(dataset.current?.source_timestamp)}</dd>
+          {dataset.current?.source_hosts?.length ? <><dt>Source hosts</dt><dd className="source-hosts">{dataset.current.source_hosts.join(', ')}</dd></> : null}
           <dt>Published</dt><dd>{dateTime(dataset.current?.built)}</dd><dt>Disk size</dt><dd>{formatBytes(dataset.current?.bytes)}</dd>
           <dt>Build duration</dt><dd>{dataset.current ? `${dataset.current.duration_seconds}s` : '—'}</dd><dt>Next run</dt><dd>{dateTime(dataset.next_run)}</dd>
           <dt>Schedule</dt><dd><code>{dataset.schedule || 'Disabled'}</code></dd></dl>

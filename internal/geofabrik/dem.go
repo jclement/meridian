@@ -17,7 +17,8 @@ import (
 	"github.com/peterstace/simplefeatures/geom"
 )
 
-const DEMBase = "https://copernicus-dem-90m.s3.eu-central-1.amazonaws.com"
+const DEMHost = "copernicus-dem-90m.s3.eu-central-1.amazonaws.com"
+const DEMBase = "https://" + DEMHost
 
 var demCode = regexp.MustCompile(`^Copernicus_DSM_COG_30_([NS])(\d{2})_00_([EW])(\d{3})_00_DEM$`)
 

@@ -58,6 +58,7 @@ type Generation struct {
 	ID          string   `json:"id"`
 	Built       int64    `json:"built"`
 	Source      int64    `json:"source_timestamp"`
+	SourceHosts []string `json:"source_hosts,omitempty"`
 	Duration    int64    `json:"duration_seconds"`
 	Bytes       int64    `json:"bytes"`
 	Fingerprint string   `json:"-"`
@@ -143,13 +144,17 @@ func generation(ctx context.Context, q interface {
 		return nil, nil
 	}
 	var result Generation
-	var regions string
-	err := q.QueryRowContext(ctx, `SELECT id,built,source_timestamp,duration_seconds,bytes,fingerprint,region_names
-		FROM generations WHERE dataset=? AND id=?`, name, id.String).Scan(&result.ID, &result.Built, &result.Source, &result.Duration, &result.Bytes, &result.Fingerprint, &regions)
+	var regions, hosts string
+	err := q.QueryRowContext(ctx, `SELECT id,built,source_timestamp,duration_seconds,bytes,fingerprint,region_names,source_hosts
+		FROM generations WHERE dataset=? AND id=?`, name, id.String).
+		Scan(&result.ID, &result.Built, &result.Source, &result.Duration, &result.Bytes, &result.Fingerprint, &regions, &hosts)
 	if err != nil {
 		return nil, err
 	}
-	return &result, json.Unmarshal([]byte(regions), &result.Regions)
+	if err := json.Unmarshal([]byte(regions), &result.Regions); err != nil {
+		return nil, err
+	}
+	return &result, json.Unmarshal([]byte(hosts), &result.SourceHosts)
 }
 
 // Queue adds an operator build or rollback unless the dataset already has a job.
@@ -377,9 +382,13 @@ func (s Store) RegisterGeneration(ctx context.Context, dataset string, g Generat
 	if err != nil {
 		return err
 	}
+	hosts, err := json.Marshal(g.SourceHosts)
+	if err != nil {
+		return err
+	}
 	_, err = s.DB.ExecContext(ctx, `INSERT INTO generations
-		(dataset,id,built,source_timestamp,duration_seconds,bytes,fingerprint,region_names)
-		VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(dataset,id) DO NOTHING`, dataset, g.ID, g.Built, g.Source, g.Duration, g.Bytes, g.Fingerprint, string(regions))
+		(dataset,id,built,source_timestamp,duration_seconds,bytes,fingerprint,region_names,source_hosts)
+		VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(dataset,id) DO NOTHING`, dataset, g.ID, g.Built, g.Source, g.Duration, g.Bytes, g.Fingerprint, string(regions), string(hosts))
 	return err
 }
 
