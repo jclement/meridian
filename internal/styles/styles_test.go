@@ -24,3 +24,16 @@ func TestStyleAssets(t *testing.T) {
 		}
 	}
 }
+
+// The bundled glyph files put each glyph's id after its metrics; served ranges must keep every glyph.
+func TestFontRangeKeepsGlyphs(t *testing.T) {
+	mux := http.NewServeMux()
+	Register(mux, "", "https://maps.example.org", t.TempDir(), func(h http.HandlerFunc) http.HandlerFunc { return h }, false)
+	for _, path := range []string{"/fonts/Noto%20Sans%20Regular/0-255.pbf", "/fonts/Missing,Noto%20Sans%20Regular/0-255.pbf"} {
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, httptest.NewRequest(http.MethodGet, path, nil))
+		if res.Code != http.StatusOK || res.Body.Len() < 10_000 {
+			t.Fatalf("%s returned %d with %d bytes; want the Latin glyphs", path, res.Code, res.Body.Len())
+		}
+	}
+}

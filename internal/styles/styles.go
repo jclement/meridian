@@ -162,9 +162,7 @@ func appendGlyphs(dst, data []byte, seen map[uint64]bool) []byte {
 			return dst
 		}
 		if field == 3 && typeID == protowire.BytesType {
-			glyphID, glyphType, glyphData, _ := consume(value)
-			id, read := protowire.ConsumeVarint(glyphData)
-			if glyphID == 1 && glyphType == protowire.VarintType && read > 0 && !seen[id] {
+			if id, ok := glyphID(value); ok && !seen[id] {
 				seen[id] = true
 				dst = append(dst, stack[:size]...)
 			}
@@ -203,6 +201,23 @@ func (h Handler) writeAsset(w http.ResponseWriter, r *http.Request, mime string,
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(body)
 	}
+}
+
+// glyphID finds a glyph's id field wherever it appears: real glyph PBFs
+// (the bundled Noto Sans among them) write width, height and offsets before it.
+func glyphID(glyph []byte) (uint64, bool) {
+	for len(glyph) != 0 {
+		field, kind, value, size := consume(glyph)
+		if size < 0 {
+			return 0, false
+		}
+		if field == 1 && kind == protowire.VarintType {
+			id, read := protowire.ConsumeVarint(value)
+			return id, read > 0
+		}
+		glyph = glyph[size:]
+	}
+	return 0, false
 }
 
 func consume(data []byte) (protowire.Number, protowire.Type, []byte, int) {
