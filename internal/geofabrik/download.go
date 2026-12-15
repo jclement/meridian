@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+
+	"github.com/jclement/meridian/internal/sourcehttp"
 )
 
 type Source struct {
@@ -27,7 +29,7 @@ type validator struct {
 	Bytes    int64
 }
 
-func (c *Client) request(ctx context.Context, method, address, etag, modified string) (*http.Response, error) {
+func sourceRequest(ctx context.Context, method, address, etag, modified string) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, method, address, nil)
 	if err != nil {
 		return nil, err
@@ -39,7 +41,7 @@ func (c *Client) request(ctx context.Context, method, address, etag, modified st
 	if modified != "" {
 		req.Header.Set("If-Modified-Since", modified)
 	}
-	return c.HTTP.Do(req)
+	return req, nil
 }
 
 // Size asks Geofabrik for the current compressed download length.
@@ -48,15 +50,16 @@ func (c *Client) Size(ctx context.Context, region Region) (int64, error) {
 	if !sourceURL(address) {
 		return 0, fmt.Errorf("invalid extract URL")
 	}
-	res, err := c.request(ctx, "HEAD", address, "", "")
+	req, err := sourceRequest(ctx, http.MethodHead, address, "", "")
 	if err != nil {
 		return 0, err
 	}
-	defer res.Body.Close()
-	if res.StatusCode != 200 || res.ContentLength <= 0 {
-		return 0, fmt.Errorf("extract size unavailable for %s (HTTP %d)", region.Properties.ID, res.StatusCode)
-	}
-	return res.ContentLength, nil
+	return sourcehttp.Fetch(c.HTTP, req, func(res *http.Response) (int64, error) {
+		if res.StatusCode != http.StatusOK || res.ContentLength <= 0 {
+			return 0, fmt.Errorf("extract size unavailable for %s (HTTP %d)", region.Properties.ID, res.StatusCode)
+		}
+		return res.ContentLength, nil
+	})
 }
 
 // Download atomically refreshes the cached PBF and returns its content fingerprint.
@@ -77,20 +80,21 @@ func (c *Client) Download(ctx context.Context, region Region, limit int64, progr
 	if info, err := os.Stat(path); err != nil || info.Size() != old.Bytes || old.Digest == "" {
 		old = validator{}
 	}
-	res, err := c.request(ctx, "GET", address, old.ETag, old.Modified)
+	req, err := sourceRequest(ctx, http.MethodGet, address, old.ETag, old.Modified)
+	if err != nil {
+		return Source{}, err
+	}
+	fresh, err := sourcehttp.Fetch(c.HTTP, req, func(res *http.Response) (validator, error) {
+		if res.StatusCode == http.StatusNotModified && old.Digest != "" {
+			return old, nil
+		}
+		if res.StatusCode != http.StatusOK {
+			return validator{}, fmt.Errorf("HTTP %d", res.StatusCode)
+		}
+		return saveDownload(path, res, limit, progress)
+	})
 	if err != nil {
 		return Source{}, fmt.Errorf("downloading %s: %w", region.Properties.ID, err)
-	}
-	defer res.Body.Close()
-	if res.StatusCode == http.StatusNotModified && old.Digest != "" {
-		return source(path, old), nil
-	}
-	if res.StatusCode != http.StatusOK {
-		return Source{}, fmt.Errorf("downloading %s: HTTP %d", region.Properties.ID, res.StatusCode)
-	}
-	fresh, err := saveDownload(path, res, limit, progress)
-	if err != nil {
-		return Source{}, fmt.Errorf("saving %s: %w", region.Properties.ID, err)
 	}
 	return source(path, fresh), nil
 }

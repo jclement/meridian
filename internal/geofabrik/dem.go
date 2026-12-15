@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jclement/meridian/internal/geo"
+	"github.com/jclement/meridian/internal/sourcehttp"
 	"github.com/peterstace/simplefeatures/geom"
 )
 
@@ -32,15 +33,16 @@ func FetchDEMCells(ctx context.Context, coverage geom.Geometry) ([]DEMCell, erro
 		return nil, err
 	}
 	client := &http.Client{Timeout: 30 * time.Second}
-	response, err := client.Do(request)
+	cells, err := sourcehttp.Fetch(client, request, func(response *http.Response) ([]DEMCell, error) {
+		if response.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("HTTP %d", response.StatusCode)
+		}
+		return SelectDEMCells(response.Body, coverage)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("reading Copernicus tile catalog: %w", err)
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Copernicus tile catalog returned HTTP %d", response.StatusCode)
-	}
-	return SelectDEMCells(response.Body, coverage)
+	return cells, nil
 }
 
 // SelectDEMCells returns unique catalog cells that intersect at least one coverage polygon.

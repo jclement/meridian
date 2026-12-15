@@ -124,6 +124,10 @@ local), a "build now" button, and shows: current generation, OSM data timestamp 
 header `osmosis_replication_timestamp`, or the Geofabrik index date), build duration, size on
 disk, and age. Geofabrik downloads are conditional (ETag / `If-Modified-Since`); if the
 source hasn't changed and the dataset is current, a scheduled build is skipped and logged.
+Geofabrik and Copernicus source requests retry timeouts, broken connections, HTTP 408/429,
+and server errors up to five attempts. Delays grow exponentially with jitter and honor
+`Retry-After` within a five-minute wait budget. A job logs each retry, and cancellation
+interrupts requests and waits. Interrupted transfers discard their incomplete temporary file.
 
 **Jobs** table: queued → running → succeeded / failed / cancelled, with numbered steps
 (`download`, `merge`, `build`, `validate`, `publish`), a log file under

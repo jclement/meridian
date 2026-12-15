@@ -15,15 +15,17 @@ import (
 	"time"
 
 	"github.com/jclement/meridian/internal/geo"
+	"github.com/jclement/meridian/internal/sourcehttp"
 	"github.com/peterstace/simplefeatures/geom"
 )
 
 const indexURL = "https://download.geofabrik.de/index-v1.json"
 
 type Client struct {
-	Dir  string
-	HTTP *http.Client
-	mu   sync.Mutex
+	Dir       string
+	HTTP      *http.Client
+	indexOnce sync.Once
+	indexGate chan struct{}
 }
 
 type Index struct {
@@ -58,8 +60,16 @@ func New(dir string) *Client {
 
 // Index returns a recent cached index, refreshing from Geofabrik when needed.
 func (c *Client) Index(ctx context.Context) (Index, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.indexOnce.Do(func() { c.indexGate = make(chan struct{}, 1) })
+	select {
+	case c.indexGate <- struct{}{}:
+		defer func() { <-c.indexGate }()
+	case <-ctx.Done():
+		return Index{}, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return Index{}, err
+	}
 	path := c.indexFile()
 	cached, err := os.ReadFile(path)
 	if status, err := os.Stat(path); err == nil && time.Since(status.ModTime()) < 24*time.Hour {
@@ -67,9 +77,10 @@ func (c *Client) Index(ctx context.Context) (Index, error) {
 			return index, nil
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
 	fresh, err := c.fetchIndex(ctx)
+	if err := ctx.Err(); err != nil {
+		return Index{}, err
+	}
 	if err != nil {
 		if fallback, readErr := decodeIndex(cached); readErr == nil {
 			return fallback, nil
@@ -98,20 +109,25 @@ func (c *Client) CachedIndex() (Index, error) {
 }
 
 func (c *Client) fetchIndex(ctx context.Context) ([]byte, error) {
-	response, err := c.request(ctx, "GET", indexURL, "", "")
+	req, err := sourceRequest(ctx, http.MethodGet, indexURL, "", "")
 	if err != nil {
 		return nil, err
 	}
-	defer response.Body.Close()
-	if response.StatusCode != 200 {
-		return nil, fmt.Errorf("Geofabrik index returned HTTP %d", response.StatusCode)
+	client := *c.HTTP
+	if client.Timeout == 0 || client.Timeout > 60*time.Second {
+		client.Timeout = 60 * time.Second
 	}
-	const maxIndex = 40 << 20
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxIndex+1))
-	if len(body) > maxIndex {
-		return nil, fmt.Errorf("Geofabrik index exceeds %d bytes", maxIndex)
-	}
-	return body, err
+	return sourcehttp.Fetch(&client, req, func(response *http.Response) ([]byte, error) {
+		if response.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("Geofabrik index returned HTTP %d", response.StatusCode)
+		}
+		const maxIndex = 40 << 20
+		body, err := io.ReadAll(io.LimitReader(response.Body, maxIndex+1))
+		if len(body) > maxIndex {
+			return nil, fmt.Errorf("Geofabrik index exceeds %d bytes", maxIndex)
+		}
+		return body, err
+	})
 }
 
 func decodeIndex(body []byte) (Index, error) {

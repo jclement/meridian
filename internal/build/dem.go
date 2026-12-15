@@ -12,6 +12,7 @@ import (
 
 	"github.com/jclement/meridian/internal/config"
 	"github.com/jclement/meridian/internal/geofabrik"
+	"github.com/jclement/meridian/internal/sourcehttp"
 )
 
 const (
@@ -114,37 +115,42 @@ func downloadDEM(ctx context.Context, client *http.Client, cell demCell) (bool, 
 	if err != nil {
 		return false, err
 	}
-	res, err := client.Do(req)
+	_, err = sourcehttp.Fetch(client, req, func(res *http.Response) (struct{}, error) {
+		return struct{}{}, saveDEM(res, cell.path)
+	})
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("downloading Copernicus DEM %s: %w", cell.Name, err)
 	}
-	defer res.Body.Close()
+	return true, nil
+}
+
+func saveDEM(res *http.Response, path string) error {
 	if res.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("Copernicus DEM %s returned HTTP %d", cell.Name, res.StatusCode)
+		return fmt.Errorf("HTTP %d", res.StatusCode)
 	}
 	if res.ContentLength > maxDEMSize {
-		return false, fmt.Errorf("Copernicus DEM tile exceeds the reserved size")
+		return fmt.Errorf("Copernicus DEM tile exceeds the reserved size")
 	}
-	file, err := os.CreateTemp(filepath.Dir(cell.path), ".dem-*")
+	file, err := os.CreateTemp(filepath.Dir(path), ".dem-*")
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer os.Remove(file.Name())
 	count, copyErr := io.Copy(file, io.LimitReader(res.Body, maxDEMSize+1))
 	closeErr := file.Close()
 	if copyErr != nil {
-		return false, copyErr
+		return copyErr
 	}
 	if closeErr != nil {
-		return false, closeErr
+		return closeErr
 	}
 	if count == 0 || count > maxDEMSize {
-		return false, fmt.Errorf("Copernicus DEM transfer was empty or too large")
+		return fmt.Errorf("Copernicus DEM transfer was empty or too large")
 	}
 	if modified, err := http.ParseTime(res.Header.Get("Last-Modified")); err == nil {
 		if err := os.Chtimes(file.Name(), modified, modified); err != nil {
-			return false, err
+			return err
 		}
 	}
-	return true, os.Rename(file.Name(), cell.path)
+	return os.Rename(file.Name(), path)
 }

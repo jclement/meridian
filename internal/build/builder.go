@@ -20,6 +20,7 @@ import (
 	"github.com/jclement/meridian/internal/config"
 	"github.com/jclement/meridian/internal/geofabrik"
 	"github.com/jclement/meridian/internal/jobs"
+	"github.com/jclement/meridian/internal/sourcehttp"
 	"github.com/peterstace/simplefeatures/geom"
 )
 
@@ -76,6 +77,7 @@ func (b *Builder) Build(ctx context.Context, job jobs.Job, dir string, log io.Wr
 	if err := progress.Step("download", "Checking coverage and sources"); err != nil {
 		return "", err
 	}
+	ctx = sourcehttp.WithRetryLog(ctx, log)
 	start := time.Now()
 	run, err := b.prepare(ctx, job, dir, log, start)
 	if err != nil {
