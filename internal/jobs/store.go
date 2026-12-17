@@ -7,12 +7,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/robfig/cron/v3"
 )
 
-var datasetOrder = []string{"elevation", "basemap", "routing"}
+var datasetOrder = []string{"elevation", "basemap", "routing", "geocode"}
+
+// Datasets returns dataset names in their default refresh order.
+func Datasets() []string { return slices.Clone(datasetOrder) }
+
 var ErrConflict = errors.New("There is already an active job for this dataset.")
 
 type Store struct{ DB *sql.DB }

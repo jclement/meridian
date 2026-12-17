@@ -38,11 +38,14 @@ func TestAdminBuildAndJobs(t *testing.T) {
 	if out, err := runOperator(t, "build", "basemap", "--action", "build"); err != nil || out != "2\n" {
 		t.Fatalf("queue basemap = %q, %v", out, err)
 	}
+	if out, err := runOperator(t, "build", "geocode"); err != nil || out != "3\n" {
+		t.Fatalf("queue geocode = %q, %v", out, err)
+	}
 	if out, err := runOperator(t, "jobs", "--limit", "1", "--json"); err != nil {
 		t.Fatal(err)
 	} else {
 		var items []jobs.Job
-		if err := json.Unmarshal([]byte(out), &items); err != nil || len(items) != 1 || items[0].ID != 2 || items[0].State != "queued" {
+		if err := json.Unmarshal([]byte(out), &items); err != nil || len(items) != 1 || items[0].ID != 3 || items[0].Dataset != "geocode" || items[0].State != "queued" {
 			t.Fatalf("jobs JSON = %q, %v", out, err)
 		}
 	}
@@ -77,8 +80,11 @@ func TestAdminDatasets(t *testing.T) {
 		t.Fatal(err)
 	}
 	var datasets []jobs.Dataset
-	if err := json.Unmarshal([]byte(out), &datasets); err != nil || len(datasets) != 3 {
+	if err := json.Unmarshal([]byte(out), &datasets); err != nil || len(datasets) != 4 {
 		t.Fatalf("datasets JSON = %q, %v", out, err)
+	}
+	if datasets[3].Name != "geocode" {
+		t.Fatalf("geocode missing from %s", out)
 	}
 	routing := datasets[2]
 	if routing.Name != "routing" || routing.Current == nil || routing.Current.ID != "live" || routing.Current.Built != 400 ||

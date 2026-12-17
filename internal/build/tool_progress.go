@@ -22,7 +22,11 @@ func (w *progressLog) Write(data []byte) (int, error) {
 	n, err := w.log.Write(data)
 	data = data[:n]
 	for len(data) > 0 {
-		line, rest, complete := bytes.Cut(data, []byte{'\n'})
+		line, rest := data, []byte(nil)
+		end := bytes.IndexAny(data, "\r\n")
+		if end >= 0 {
+			line, rest = data[:end], data[end+1:]
+		}
 		if !w.overflow {
 			if len(w.pending)+len(line) > 32<<10 {
 				w.overflow = true
@@ -30,7 +34,7 @@ func (w *progressLog) Write(data []byte) (int, error) {
 				w.pending = append(w.pending, line...)
 			}
 		}
-		if complete {
+		if end >= 0 {
 			w.finishLine()
 		}
 		data = rest

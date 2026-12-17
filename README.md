@@ -1,7 +1,7 @@
 # meridian
 
-Self-hosted OpenMapTiles vector tiles, Valhalla routing and Copernicus elevation, with API
-keys and an operator console for usage, coverage and dataset refreshes.
+Self-hosted OpenMapTiles vector tiles, Valhalla routing, Copernicus elevation and OSM
+geocoding, with API keys and an operator console for usage, coverage and dataset refreshes.
 
 ## Public status
 
@@ -37,7 +37,8 @@ with your port override.
 
 Choose coverage in the **Coverage** page before building. The initial selection is North
 America and is intended for a suitably sized server. Build **Elevation**, **Basemap**, then
-**Routing** for the first refresh so Valhalla can embed route grades using the elevation data.
+**Routing** for the first refresh so Valhalla can embed route grades using the elevation data. Build **Geocode** whenever
+you need place search or reverse geocoding. It reuses the cached OSM extract.
 Datasets and the Overview status cards show the current job step, elapsed time, and progress.
 The ETA estimates when the current phase will finish and appears once there is enough
 measured progress. Open the job log on Datasets for live tool output. `/healthz` reports
@@ -51,14 +52,24 @@ cache immediately. Already-cached URL-keyed tiles can remain available for their
 ## Sizing
 
 For North America, plan for 8–16 vCPUs, 32 GiB RAM, and a 500 GB NVMe volume. Dataset storage
-is estimated at 80–120 GB in steady state and 250–300 GB during a refresh. These are planning
-estimates. The [design](DESIGN.md#measured-monaco-smoke-build) records measured results for
+is estimated at 100–160 GB with geocoding and 290–380 GB during a refresh, plus geocode
+build scratch. These are planning estimates. The [design](DESIGN.md#measured-monaco-smoke-build)
+records measured results for
 the much smaller Monaco integration build. The default worker limit is 22 GiB and the
 Planetiler heap is 16 GiB.
 
 Elevation logs report the worker counts used for HGT conversion, terrain patches and
 overview merges. The default allows up to eight workers per phase. Smaller memory caps
 can reduce raster concurrency, and higher raster concurrency uses more temporary disk.
+
+## Geocoding
+
+Build `geocode` from Datasets or with `meridian admin build geocode`. The worker publishes
+a read-only SQLite index for the chosen OSM coverage. The Datasets page offers **Search
+places** once a generation is published. With a key scoped to `geocode`, clients can call
+`GET /geocode/v1/search?q=Banff` and `GET /geocode/v1/reverse?lat=51.176&lon=-115.57`.
+Responses use Photon-shaped GeoJSON. Geocoding is optional for gateway readiness.
+See the [client API guide](AGENTS.md#geocoding) for limits and examples.
 
 ## Map and elevation attribution
 
@@ -88,7 +99,7 @@ in `./src`, set `MERIDIAN_SRC_DIR=./src`.
 ## Operating the stack
 
 The shared `./data` bind mount holds `meridian.db` and its WAL, downloaded inputs in
-`sources/`, live and previous generations in `tiles/`, `elevation/`, and `valhalla/`,
+`sources/`, live and previous generations in `tiles/`, `elevation/`, `valhalla/`, and `geocode/`,
 and build scratch and logs in `builds/`. Keep this mount on one local filesystem so
 generation renames stay atomic.
 
@@ -101,8 +112,8 @@ docker compose exec worker meridian admin jobs --limit 10
 docker compose exec worker meridian admin datasets
 ```
 
-`admin build` prints the queued job ID. The dataset names are `elevation`, `basemap` and
-`routing`. For an initial refresh, build them in that order. The optional
+`admin build` prints the queued job ID. The default refresh order is `elevation`, `basemap`,
+`routing`, then `geocode`. The optional
 `--action rollback` queues a switch to the previous generation. `jobs` and `datasets`
 also accept `--json`. The text reports show dates and ETAs in UTC.
 

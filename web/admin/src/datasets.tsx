@@ -1,6 +1,6 @@
 // Dataset controls enqueue durable work and read job logs over a reconnectable SSE stream.
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { CalendarClock, Play, RotateCcw, Terminal } from 'lucide-react'
+import { CalendarClock, Play, RotateCcw, Search, Terminal } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 import { admin, type Dataset, type Job, useAdmin } from './api'
 import { age, csv, dateTime, download, Empty, ErrorText, formatBytes, Modal, PageHeading, Panel, Status, title } from './common'
@@ -15,6 +15,7 @@ export function Datasets() {
   const [selected, setSelected] = useState<Job>()
   const [schedule, setSchedule] = useState<Dataset>()
   const [rollback, setRollback] = useState<Dataset>()
+  const [geocode, setGeocode] = useState(false)
   const action = useMutation({
     mutationFn: (path: string) => admin<Job>(path, 'POST'),
     onSuccess: job => {
@@ -38,6 +39,7 @@ export function Datasets() {
         <div className="toolbar">
           <button className="primary" disabled={action.isPending} onClick={() => action.mutate(`/datasets/${dataset.name}/build`)}><Play size={14} />Build now</button>
           <button onClick={() => setSchedule(dataset)}><CalendarClock size={14} />Schedule</button>
+          {dataset.name === 'geocode' && dataset.current && <button onClick={() => setGeocode(true)}><Search size={14} />Search places</button>}
           <button disabled={!dataset.previous} onClick={() => setRollback(dataset)}><RotateCcw size={14} />Rollback</button>
         </div>
       </div>
@@ -55,6 +57,7 @@ export function Datasets() {
         </tr>)}</tbody>
       </table></div> : <Empty>{jobs.isPending ? 'Loading jobs…' : 'No build jobs yet.'}</Empty>}
     </Panel>
+    {geocode && <GeocodeSearch onClose={() => setGeocode(false)} />}
     {schedule && <ScheduleForm dataset={schedule} onClose={() => setSchedule(undefined)} />}
     {rollback && <Modal title={`Roll back ${rollback.name}?`} onClose={() => setRollback(undefined)}>
       <p>Activate generation <code>{rollback.previous?.id}</code>. Clients will start using it after the dataset reload.</p>
@@ -64,6 +67,32 @@ export function Datasets() {
     </Modal>}
     {selected && <JobLog job={jobs.data?.find(job => job.id === selected.id) ?? selected} onClose={() => setSelected(undefined)} />}
   </>
+}
+
+type GeocodeResults = { features: { geometry: { coordinates: [number, number] }; properties: {
+  osm_type: string; osm_id: number; layer: string; label: string
+} }[] }
+
+function GeocodeSearch({ onClose }: { onClose: () => void }) {
+  const lookup = useMutation({ mutationFn: (query: string) =>
+    admin<GeocodeResults>(`/geocode/v1/search?${new URLSearchParams({ q: query })}`) })
+  function search(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const query = String(new FormData(event.currentTarget).get('query')).trim()
+    if (query.length >= 2) lookup.mutate(query)
+  }
+  return <Modal title="Search places" onClose={onClose}>
+    <form onSubmit={search}>
+      <label>Place, POI, street or address<input name="query" required minLength={2} maxLength={160} /></label>
+      <button className="primary" disabled={lookup.isPending}>Search</button>
+    </form>
+    <ErrorText error={lookup.error} />
+    {lookup.data && (lookup.data.features.length ? <ul>{lookup.data.features.map(({ geometry, properties }) =>
+      <li key={`${properties.osm_type}${properties.osm_id}-${properties.layer}`}>{properties.label}
+        <div className="muted">{geometry.coordinates[1].toFixed(5)}, {geometry.coordinates[0].toFixed(5)}</div>
+      </li>)}</ul> : <Empty>No places found.</Empty>)}
+    <p className="muted">© OpenStreetMap contributors</p>
+  </Modal>
 }
 
 function ScheduleForm({ dataset, onClose }: { dataset: Dataset; onClose: () => void }) {

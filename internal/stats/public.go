@@ -20,6 +20,7 @@ type PublicUsage struct {
 	TilesServed      int64        `json:"tiles_served"`
 	RoutesComputed   int64        `json:"routes_computed"`
 	ElevationSamples int64        `json:"elevation_samples"`
+	GeocodeResults   int64        `json:"geocode_results"`
 	Hourly           []PublicHour `json:"hourly"`
 }
 
@@ -36,15 +37,16 @@ func (a *Aggregator) PublicUsage(ctx context.Context, now time.Time) (PublicUsag
 	rows, err := a.reader.QueryContext(ctx, `SELECT hour,sum(requests),
 		sum(CASE WHEN grp='tiles' THEN units ELSE 0 END),
 		sum(CASE WHEN grp='routing' THEN units ELSE 0 END),
-		sum(CASE WHEN grp='elevation' THEN units ELSE 0 END)
+		sum(CASE WHEN grp='elevation' THEN units ELSE 0 END),
+ sum(CASE WHEN grp='geocode' THEN units ELSE 0 END)
 		FROM usage_hourly WHERE hour BETWEEN ? AND ? GROUP BY hour`, firstMonth, current)
 	if err != nil {
 		return PublicUsage{}, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var hour, requests, tiles, routes, samples int64
-		if err := rows.Scan(&hour, &requests, &tiles, &routes, &samples); err != nil {
+		var hour, requests, tiles, routes, samples, geocodes int64
+		if err := rows.Scan(&hour, &requests, &tiles, &routes, &samples, &geocodes); err != nil {
 			return PublicUsage{}, err
 		}
 		if hour >= today {
@@ -58,6 +60,7 @@ func (a *Aggregator) PublicUsage(ctx context.Context, now time.Time) (PublicUsag
 		totals.TilesServed += tiles
 		totals.RoutesComputed += routes
 		totals.ElevationSamples += samples
+		totals.GeocodeResults += geocodes
 	}
 	return totals, rows.Err()
 }

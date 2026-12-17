@@ -1,7 +1,7 @@
 # meridian — design
 
 A self-hosted map backend for Jeff's other apps: vector tiles, turn-by-turn routing and
-elevation, behind API keys, with an admin UI that shows usage and runs data refreshes.
+elevation and geocoding, behind API keys, with an admin UI that shows usage and runs data refreshes.
 Deployed as a Docker Compose stack on one VM, exposed through a Cloudflare tunnel.
 Initial coverage: North America.
 
@@ -14,8 +14,8 @@ record why here.
 1. **Vector tiles only.** No server-side raster rendering. Clients use MapLibre GL (web) or a
    MapLibre/Mapbox mobile SDK. meridian therefore must also serve what a vector client needs:
    style JSON, glyphs (fonts) and sprites. Raster can be added later as a sidecar.
-2. **No geocoding in v1.** Leave a clean seam (a `geocode` endpoint group in the access
-   policy, a slot in compose) so Photon can be added later.
+2. **Lightweight built-in geocoder.** SQLite FTS5 and R*Tree index OSM places, POIs,
+   streets, addresses and limited administrative boundaries. Photon remains the upgrade path.
 3. **Routing: Valhalla.** Its native API is passed through; an OSRM-compatible route endpoint
    is provided via Valhalla's `format=osrm`.
 4. **Elevation: Copernicus GLO-90 (90 m).** Used three ways: Valhalla's elevation data (route
@@ -90,6 +90,9 @@ data/
     <generation>/terrain.pmtiles
     <generation>/hgt/…            gzip-compressed Skadi HGT, resampled from GLO-90
     current -> <generation>       one pointer activates both terrain and HGT
+  geocode/
+    <generation>/geocode.db       SQLite FTS5 and R*Tree index
+    current -> <generation>
   assets/                         styles, glyph PBFs, sprites (seeded from the image)
 ```
 
@@ -98,7 +101,7 @@ A *generation* is an ISO timestamp + short id. **Atomic publish:** a build write
 (rename of a temp symlink), syncs the directory and records the generation in SQLite.
 A catalog write error after the flip is retried from the live symlink. Each subsequent job
 reconciles the symlinks with the catalog before making any publish or rollback decision. The serve process reopens the
-PMTiles archive when it sees a new generation (poll the DB or the symlink target, every ~10 s).
+PMTiles archives and the geocoder when it sees a new generation (poll the DB or the symlink target, every ~10 s).
 Keep the previous generation until the next successful build (rollback = flip the symlink
 back, exposed as an admin action), then delete older ones.
 
@@ -115,6 +118,7 @@ back, exposed as an admin action), then delete older ones.
 | `basemap` | coverage PBF | Planetiler, OpenMapTiles schema, z0–14 | `tiles/basemap/*.pmtiles` |
 | `routing` | coverage PBF + elevation HGT | `valhalla_build_config`, `valhalla_build_admins`, `valhalla_build_timezones`, `valhalla_build_tiles`, `valhalla_build_extract` | `valhalla/<gen>/` |
 | `elevation` | Copernicus GLO-90 tiles intersecting coverage polygons | GDAL → (a) 3601×3601 gzip-compressed Skadi HGT for Valhalla, (b) Mapbox Terrain-RGB raster-DEM tiles z0–11 (512 px suggested) → PMTiles | `elevation/<gen>/{hgt/,terrain.pmtiles}` |
+| `geocode` | coverage PBF | Osmium filter/export → SQLite FTS5 and R*Tree | `geocode/<gen>/geocode.db` |
 
 Dependency: `routing` uses the current `elevation` output if present (grades and `/height`);
 building elevation first is the default order for a full refresh.
@@ -201,6 +205,19 @@ terrain pool runs one tiler process per patch. SQLite stages overview contributi
 scratch so they can be composited in the original patch order before filling transparent
 pixels with the encoding for sea level.
 
+The geocode builder uses Osmium to filter named features, addresses and admin candidates while
+retaining referenced geometry. It streams GeoJSON sequences through a sparse disk-backed
+node-location index. The worker assigns OSM categories, ranks features by type, population
+and linked Wikidata or Wikipedia, and keeps in-polygon representative points for areas.
+It looks up simplified level 2, 4, 6 and 8 admin geometries using R*Tree and point-in-polygon.
+A level 8 area supplies the city, with the nearest city, town or village within 40 km as
+fallback. Named highway ways collapse by normalized name and nearest settlement, merging
+their extents. Where no settlement is nearby, the containing admin area or a small grid cell
+keeps separate roads from being grouped across distant areas. Build progress shows source
+bytes during filtering and exporting, then rows during context assignment and indexing.
+The worker compacts and syncs the database, checks SQLite integrity, and checks that a
+searchable feature intersects the extract footprint before publication.
+
 ## 5. Public HTTP API
 
 All paths are under the public base URL (`MERIDIAN_PUBLIC_URL`, e.g. `https://maps.example.com`).
@@ -222,13 +239,13 @@ its original `generated_at`. Health and readiness probes have their own handlers
 | Generation | `id`, nullable `built_at`, nullable `source_at` |
 | Build | `phase`, nullable `percent`, nullable `eta` |
 | Coverage | `service`, `regions`, `area_km2`, `outline`, `graticule`, `coastline` |
-| Usage | `requests_today`, `requests_7d`, `requests_30d`, `tiles_served`, `routes_computed`, `elevation_samples`, `hourly` (`hour` and `requests`) |
+| Usage | `requests_today`, `requests_7d`, `requests_30d`, `tiles_served`, `routes_computed`, `elevation_samples`, `geocode_results`, `hourly` (`hour` and `requests`) |
 
-Dates and chart buckets are Unix seconds. Services are `tiles`, `routing` and `elevation`
-with `up`, `loading`, or `no_data` state. The overall state is `operational` when all three
-are up, `degraded` when a published service is unavailable, and `loading` otherwise. Valhalla
+Dates and chart buckets are Unix seconds. Services are `tiles`, `routing`, `elevation` and `geocode`
+with `up`, `loading`, or `no_data` state. The overall state is `operational` when all required services
+and any published geocoder are up, `degraded` when a published service is unavailable, and `loading` otherwise. Valhalla
 health informs routing and the elevation lookup API. Tile health comes from the loaded
-archives. `source_at` is the extract timestamp for OSM and the DEM catalog's newest input
+archives. Geocode health reflects its loaded SQLite generation. `source_at` is the extract timestamp for OSM and the DEM catalog's newest input
 timestamp for elevation. Build forecasts use the job's current phase and a public phase label.
 
 The map projects the published basemap footprint and embedded Natural Earth coastline into
@@ -239,8 +256,8 @@ selections can diverge from published coverage while a refresh is pending.
 
 Usage reads aggregate hourly rollups after they flush. Today starts at UTC midnight. The
 7- and 30-day windows include the current hour. The sparkline has 168 buckets and includes
-empty hours. Service units are successful tile bodies, route responses and measured elevation
-samples in the last 30 days. Counts start with the status migration and cover gateway traffic,
+empty hours. Service units are successful tile bodies, route responses, measured elevation samples and returned geocode
+features in the last 30 days. Counts start with the status migration and cover gateway traffic,
 with edge-served responses outside the gateway's view. The public snapshot contains no traffic
 dimensions, credentials, job logs, build errors, or local filesystem paths.
 
@@ -301,9 +318,23 @@ JSON `{ "error": { "code": "…", "message": "…" } }` with proper status codes
 503 dataset not loaded / Valhalla restarting). Valhalla's own error bodies pass through on
 `/valhalla/*`.
 
+### Geocoding (group `geocode`)
+
+`GET /geocode/v1/search` ranks a bounded set of FTS5 matches by BM25, exact name,
+importance and optional proximity. Query and indexed text use lowercase, diacritic
+folding and common North American abbreviations. An exact-name index and bounded local
+R*Tree lookup supplement the FTS candidate scan. The last word uses prefix matching.
+`GET /geocode/v1/reverse` finds nearby representative points by great-circle distance
+and can return an administrative or settlement fallback. Both return Photon-shaped
+FeatureCollections. See [AGENTS.md](AGENTS.md#geocoding) for options and limits.
+
+The gateway checks the `current` generation at most every ten seconds and opens it read-only
+with two SQLite connections and 4 MiB of page cache per connection. The `geocode` group
+counts returned features. Geocoding has its own status card and is optional for readiness.
+
 ## 6. Access control
 
-- **Endpoint groups:** `tiles`, `routing`, `elevation` (and reserved `geocode`). Each has a
+- **Endpoint groups:** `tiles`, `routing`, `elevation` and `geocode`. Each has a
   policy: `public` (no key needed; a key, if given, is still counted against) or `key`.
   Defaults: all `key`. Set in the admin UI; stored in SQLite.
 - **API keys:** format `mrd_` + 32 random base62 chars. Only a SHA-256 hash and an 8-char
@@ -382,20 +413,25 @@ admin UI.
 
 ## 10. Sizing (estimates — validate on the first real build and update this table)
 
-For **North America** with the decisions above (vector only, no geocoder, 90 m DEM):
+For **North America** with the decisions above (vector tiles, SQLite geocoder, 90 m DEM):
 
 | Item | Disk | Build RAM | Build time (16 vCPU) |
 |---|---|---|---|
-| OSM extract (PBF) | ~15 GB | — | download |
+| OSM extract (PBF) | ~20 GB | — | download |
 | Basemap PMTiles z0–14 | ~20–30 GB | ~16 GB heap | ~1 h |
 | Valhalla graph | ~25–35 GB | 16–32 GB | 3–6 h |
 | Elevation (HGT + terrain PMTiles z0–11) | ~20–40 GB | 4–8 GB | 1–2 h |
-| **Live total** | **~80–120 GB** | | |
-| During a refresh (old + new + scratch) | **~250–300 GB peak** | | |
+| Geocoder (one live generation) | ~20–38 GB by regional byte ratios | ~4–12 GiB provisional | ~4–8 h by two-CPU Delaware extrapolation |
+| **Live total** | **~100–160 GB** | | |
+| During a refresh (old + new + scratch) | **~290–380 GB peak**, plus geocode build scratch | | |
 
 **Recommended VM:** 8–16 vCPU, **32 GB RAM**, **500 GB NVMe**. Serving alone needs ~4–8 GB
 RAM (PMTiles and the Valhalla tar are memory-mapped; more RAM = more page cache = faster).
-Adding Photon later: +~60–100 GB disk, +8 GB RAM. 30 m DEM instead: +~200 GB.
+The geocoder adds up to 8 MiB of SQLite page cache plus modest query state and
+reclaimable OS file cache when serving. The worker also needs temporary disk for
+the filtered PBF, the location index at up to 16 bytes per referenced node and
+SQLite compaction. Adding Photon later: +~60–100 GB disk, +8 GB RAM. 30 m DEM
+instead: +~200 GB.
 
 ### Measured Monaco smoke build
 
@@ -409,6 +445,32 @@ build durations, including source retrieval and validation. These measurements c
 | Basemap | 434,313 | 8 |
 | Routing | 8,189,275 | 21 |
 
+The 2026-12-17 geocode smoke build indexed **1,643 rows** from a 708,688-byte Monaco
+PBF. The database occupied **704,512 bytes** (704,947 bytes for the generation
+including the coverage file). The catalog recorded **7, 14 and 44 seconds** in
+three runs, including source retrieval and validation. In the final run, Osmium
+filtering took 40.9 seconds and export and SQLite work took another 0.7 seconds.
+Peak RSS on that run was **49,745,920 bytes** for the worker and **1,809,440,768
+bytes** for its largest child. Geocode ran first in a fresh worker,
+so the RSS figures cover this job and startup. They are individual process peaks.
+The smoke test searched for Monaco, matched the Casino de Monte-Carlo by prefix
+and reverse-geocoded a point in Monte Carlo.
+
+As a larger reference, Delaware indexed 95,819 rows from a 22,331,470-byte PBF
+into a 41,754,624-byte database. A cold run took 62 seconds including download.
+A cached run took 33 seconds. On the cached run, filtering took 13.3 seconds and
+export, context, indexing and compaction took another 17.1 seconds. The worker
+and largest child peaked at 249,675,776 and 2,283,614,208 bytes RSS.
+
+For a 20 GB North America PBF, linear disk extrapolation from both extracts gives
+20–38 GB per generation. Scaling the two-CPU Delaware run by source bytes gives
+about four hours for the work after filtering and about eight hours with filtering.
+Feature density, fixed Osmium startup costs, storage and VM concurrency can shift
+those extrapolations substantially. The provisional build RAM range allows for
+larger Osmium maps and file-backed index pages. These estimates exceed the few-GB
+and sub-hour targets. A North America build and the 50 ms search p95 target still
+need measurement.
+
 ## 11. Project layout (suggested)
 
 ```
@@ -420,9 +482,10 @@ internal/tiles/        PMTiles readers, generation reload, TileJSON
 internal/styles/       style/font/sprite serving and URL rewriting
 internal/routing/      Valhalla proxy, OSRM translation
 internal/elevation/    point/profile/lookup handlers
+internal/geocode/      OSM geocoder build, search and reverse lookup
 internal/stats/        in-memory aggregator, flusher, rollup queries
 internal/jobs/         job queue, scheduler (cron), worker loop
-internal/build/        basemap / routing / elevation builders, validation, publish
+internal/build/        basemap / routing / elevation / geocode builders, validation, publish
 internal/geofabrik/    index fetch, conditional download
 internal/server/       router, middleware, error envelope
 web/admin/             React SPA (Vite) → built into internal/server/static
@@ -444,7 +507,7 @@ docker/                Dockerfile (serve), Dockerfile.worker
 ## 13. Known limitations / later
 
 - Valhalla restarts on routing-data swap (seconds of 503s). Later: blue/green two processes.
-- No raster tiles, no geocoding (seams left for both).
+- No server-rendered raster tiles.
 - Single VM, single worker, one job at a time.
 - Edge-cached tiles survive key revocation until expiry (§6).
 - No OSM minutely diffs; freshness is rebuild-based (Geofabrik extracts update daily).

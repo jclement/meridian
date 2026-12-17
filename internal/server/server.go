@@ -13,6 +13,7 @@ import (
 	"github.com/jclement/meridian/internal/auth"
 	"github.com/jclement/meridian/internal/config"
 	"github.com/jclement/meridian/internal/elevation"
+	"github.com/jclement/meridian/internal/geocode"
 	"github.com/jclement/meridian/internal/httpx"
 	"github.com/jclement/meridian/internal/jobs"
 	"github.com/jclement/meridian/internal/routing"
@@ -26,9 +27,12 @@ import (
 func New(ctx context.Context, cfg config.Config, version string, admin *auth.Admin, access *auth.Access, datasets *tiles.Tiles, usage *stats.Aggregator, catalog jobs.Store, reader *sql.DB) http.Handler {
 	mux := http.NewServeMux()
 	routingClient := routing.New(cfg.ValhallaURL)
+	geocoder := geocode.New(cfg.DataDir)
+	context.AfterFunc(ctx, geocoder.Close)
 	registerUI(mux)
 	if admin != nil {
 		admin.Register(mux, access)
+		geocoder.Register(mux, "/admin/api", admin.Require)
 		mux.HandleFunc("GET /admin/api/system", admin.Require(systemStatus(cfg, version, routingClient)))
 
 		if catalog.DB != nil {
@@ -62,6 +66,7 @@ func New(ctx context.Context, cfg config.Config, version string, admin *auth.Adm
 	if access != nil {
 		routingClient.Register(mux, wrapGroup("routing"))
 		elevation.Register(mux, routingClient, wrapGroup("elevation"))
+		geocoder.Register(mux, "", wrapGroup("geocode"))
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok", "version": version})
@@ -80,7 +85,7 @@ func New(ctx context.Context, cfg config.Config, version string, admin *auth.Adm
 	now := time.Now()
 	status := &publicStatus{version: version, baseURL: cfg.PublicURL.String(), dataDir: cfg.DataDir,
 		started: processStarted, policy: auth.Store{Reader: reader}, catalog: jobs.Store{DB: reader},
-		tiles: datasets, routing: routingClient, usage: usage,
+		tiles: datasets, routing: routingClient, geocode: geocoder, usage: usage,
 		coverage: projectCoverage("", nil, geom.Geometry{}), mapGeneration: "/"}
 	status.publish(status.initial(now), 1200)
 	if reader != nil {

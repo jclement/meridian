@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jclement/meridian/internal/auth"
+	"github.com/jclement/meridian/internal/geocode"
 	"github.com/jclement/meridian/internal/jobs"
 	"github.com/jclement/meridian/internal/routing"
 	"github.com/jclement/meridian/internal/stats"
@@ -22,7 +23,7 @@ const statusInterval = 30 * time.Second
 
 var processStarted = time.Now()
 
-var statusServices = [...]string{"tiles", "routing", "elevation"}
+var statusServices = [...]string{"tiles", "routing", "elevation", "geocode"}
 var publicGenerationID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$`)
 
 type statusSnapshot struct {
@@ -70,6 +71,7 @@ type publicStatus struct {
 	catalog                   jobs.Store
 	tiles                     *tiles.Tiles
 	routing                   *routing.Client
+	geocode                   *geocode.Client
 	usage                     *stats.Aggregator
 	response                  atomic.Pointer[statusResponse]
 	mapGeneration             string
@@ -162,7 +164,7 @@ func (s *publicStatus) collect(ctx context.Context, now time.Time) (statusSnapsh
 	}
 	healthy := s.routing.Healthy(ctx)
 	live := map[string]*jobs.Generation{}
-	up := 0
+	up, required := 0, len(statusServices)-1
 	degraded := false
 	for i, name := range statusServices {
 		datasetName := name
@@ -179,6 +181,21 @@ func (s *publicStatus) collect(ctx context.Context, now time.Time) (statusSnapsh
 		generation := dataset.Current
 		serving := generation != nil && healthy
 		switch name {
+		case "geocode":
+			var loadedID string
+			if s.geocode != nil {
+				loadedID = s.geocode.Loaded()
+			}
+			serving = loadedID != ""
+			if serving && (generation == nil || generation.ID != loadedID) {
+				generation, err = s.catalog.Generation(ctx, datasetName, loadedID)
+				if err != nil {
+					return result, 0, err
+				}
+			}
+			if generation != nil || serving {
+				required++
+			}
 		case "tiles", "elevation":
 			archive := loaded["basemap"]
 			if name == "elevation" {
@@ -208,7 +225,7 @@ func (s *publicStatus) collect(ctx context.Context, now time.Time) (statusSnapsh
 		}
 	}
 	switch {
-	case up == len(statusServices):
+	case up == required:
 		result.State = "operational"
 	case degraded:
 		result.State = "degraded"
@@ -248,7 +265,8 @@ func publicBuild(job jobs.Job) *statusBuild {
 		build.Phase = "Publishing the dataset"
 	}
 	for _, phase := range []string{"Converting elevation cells to HGT", "Rendering terrain patches",
-		"Merging terrain overviews", "Packing terrain as PMTiles"} {
+		"Merging terrain overviews", "Packing terrain as PMTiles", "Filtering OSM for geocoding", "Exporting geocoding geometries",
+		"Adding geocoding context", "Indexing geocoding rows", "Compacting geocode database"} {
 		if job.ProgressLabel == phase {
 			build.Phase = phase
 		}
@@ -283,6 +301,8 @@ func datasetByJob(dataset string) string {
 		return "the routing graph"
 	case "elevation":
 		return "elevation data"
+	case "geocode":
+		return "geocoding data"
 	default:
 		return "the dataset"
 	}

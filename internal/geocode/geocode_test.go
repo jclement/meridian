@@ -1,0 +1,185 @@
+package geocode
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jclement/meridian/internal/geo"
+)
+
+const square = `{"type":"Polygon","coordinates":[[[-116,50],[-114,50],[-114,52],[-116,52],[-116,50]]]}`
+const citySquare = `{"type":"Polygon","coordinates":[[[-115.1,50.9],[-114.9,50.9],[-114.9,51.1],[-115.1,51.1],[-115.1,50.9]]]}`
+
+func object(id int, kind, tags, geometry string) string {
+	return fmt.Sprintf("\x1e"+`{"type":"Feature","geometry":%s,"properties":{"@id":%d,"@type":%q,%s}}`+"\n", geometry, id, kind, tags)
+}
+
+func point(lon, lat float64) string {
+	return fmt.Sprintf(`{"type":"Point","coordinates":[%f,%f]}`, lon, lat)
+}
+
+func fixture(t *testing.T, file string, city string) {
+	t.Helper()
+	content := object(1, "relation", `"name":"Canada","boundary":"administrative","admin_level":"2","ISO3166-1:alpha2":"CA"`, square) +
+		object(2, "relation", `"name":"Alberta","boundary":"administrative","admin_level":"4"`, square) +
+		object(3, "relation", `"name":"`+city+`","boundary":"administrative","admin_level":"8"`, citySquare) +
+		object(4, "node", `"name":"`+city+`","place":"town","population":"12000"`, point(-115, 51)) +
+		object(5, "node", `"name":"`+city+`","shop":"gift"`, point(-115.01, 51.002)) +
+		object(6, "node", `"name":"`+city+`side","place":"city","population":"150000"`, point(-115.45, 51.02)) +
+		object(7, "node", `"name":"Café du Mont","amenity":"cafe","alt_name":"Mountain Café;Cliff Café","addr:housenumber":"123","addr:street":"Main St","addr:postcode":"ABC 123"`, point(-115.02, 51.01)) +
+		object(8, "node", `"name":"Café du Mont","amenity":"cafe"`, point(-115.45, 51.02)) +
+		object(9, "way", `"name":"Main St","highway":"residential"`, `{"type":"LineString","coordinates":[[-115.02,51.01],[-115.03,51.01]]}`) +
+		object(10, "way", `"name":"Main Street","highway":"residential"`, `{"type":"LineString","coordinates":[[-115.03,51.01],[-115.04,51.01]]}`)
+	if err := os.MkdirAll(filepath.Dir(file), 0750); err != nil {
+		t.Fatal(err)
+	}
+	err := Build(t.Context(), file, func(consume func(io.Reader) error) error { return consume(strings.NewReader(content)) }, func(string, int64, int64) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNormalization(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"  123 MÁIN St. N ", "123 main street north"},
+		{"St. Louis", "saint louis"}, {"SAINT LOUIS", "saint louis"},
+		{"Mt. Royal Ave", "mount royal avenue"}, {"Ft. Rd. W", "fort road west"},
+		{"E. Park Blvd.", "east park boulevard"}, {"S Hwy Dr", "south highway drive"},
+	} {
+		if got := normal(pair[0]); got != pair[1] {
+			t.Errorf("normal(%q) = %q, want %q", pair[0], got, pair[1])
+		}
+	}
+}
+
+func TestSearchRankingAndContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), Filename)
+	fixture(t, path, "Banff")
+	database, err := openDB(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	check := func(query string, near *geo.Point, layer string, expected int64) []Feature {
+		t.Helper()
+		opts := searchOptions{query: normal(query), near: near, limit: 10}
+		if layer != "" {
+			opts.layers = []string{layer}
+		}
+		out, err := search(t.Context(), database, opts)
+		if err != nil || len(out) == 0 || out[0].Properties.OSMID != expected {
+			t.Fatalf("%q: results = %+v, error = %v, want first id %d", query, out, err, expected)
+		}
+		return out
+	}
+	check("Banff", nil, "", 4)
+	check("Café du Mo", nil, "poi", 7)
+	near := &geo.Point{Lon: -115.45, Lat: 51.02}
+	check("Cafe du Mont", near, "poi", 8)
+	check("Cliff Cafe", nil, "poi", 7)
+	addr := check("123 Main Street", nil, "address", 7)[0].Properties
+	if addr.Label != "123 Main St, Banff, Alberta, Canada" || addr.Postcode != "ABC 123" || addr.CountryCode != "CA" || addr.Type != "house" {
+		t.Fatalf("address properties = %+v", addr)
+	}
+	street := check("Main Street", nil, "street", 9)
+	if len(street) != 1 || street[0].Properties.Extent[0] != -115.04 || street[0].Properties.Extent[2] != -115.02 {
+		t.Fatalf("street fragments did not collapse: %+v", street)
+	}
+	box := bounds{-115.49, 51, -115.4, 51.04}
+	out, err := search(t.Context(), database, searchOptions{query: normal("cafe du mont"), box: &box, limit: 10, layers: []string{"poi"}})
+	if err != nil || len(out) != 1 || out[0].Properties.OSMID != 8 {
+		t.Fatalf("bbox search = %+v, %v", out, err)
+	}
+}
+
+func TestReverseDistanceAndFallback(t *testing.T) {
+	path := filepath.Join(t.TempDir(), Filename)
+	fixture(t, path, "Banff")
+	database, err := openDB(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	out, err := reverse(t.Context(), database, reverseOptions{point: geo.Point{Lon: -115.0199, Lat: 51.01}, radius: 50, limit: 1, layers: []string{"address"}})
+	if err != nil || len(out) != 1 || out[0].Properties.OSMID != 7 || *out[0].Properties.Distance != 7 || out[0].Properties.City != "Banff" {
+		t.Fatalf("nearby reverse = %+v, %v", out, err)
+	}
+	out, err = reverse(t.Context(), database, reverseOptions{point: geo.Point{Lon: -115.07, Lat: 51.08}, radius: 20, limit: 1})
+	if err != nil || len(out) != 1 || out[0].Properties.OSMID != 3 || out[0].Properties.State != "Alberta" || out[0].Properties.Country != "Canada" {
+		t.Fatalf("fallback reverse = %+v, %v", out, err)
+	}
+	out, err = reverse(t.Context(), database, reverseOptions{point: geo.Point{Lon: -115.94, Lat: 51.98}, radius: 10, limit: 1})
+	if err != nil || len(out) != 1 || out[0].Properties.OSMID != 2 {
+		t.Fatalf("state fallback = %+v, %v", out, err)
+	}
+	out, err = reverse(t.Context(), database, reverseOptions{point: geo.Point{Lon: 15, Lat: 30}, radius: 50, limit: 1})
+	if err != nil || len(out) != 0 {
+		t.Fatalf("out of coverage = %+v, %v", out, err)
+	}
+}
+
+func TestGeocodeHTTPAndGenerationSwitch(t *testing.T) {
+	root := t.TempDir()
+	client := New(root)
+	defer client.Close()
+	mux := http.NewServeMux()
+	client.Register(mux, "", func(handler http.HandlerFunc) http.HandlerFunc { return handler })
+	get := func(path string, status int) string {
+		t.Helper()
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, httptest.NewRequestWithContext(context.Background(), "GET", "/geocode/v1/"+path, nil))
+		if res.Code != status {
+			t.Fatalf("%s returned %d: %s", path, res.Code, res.Body.String())
+		}
+		return res.Body.String()
+	}
+	if body := get("search?q=Banff", 503); !strings.Contains(body, `"no_data"`) {
+		t.Fatal(body)
+	}
+	for _, path := range []string{"search?q=b", "search?q=Banff&lat=51", "search?q=Banff&limit=51", "search?q=Banff&layer=any", "search?q=Banff&bbox=1,2,0,4", "reverse?lat=NaN&lon=1", "reverse?lat=51&lon=1&radius_m=5001", "reverse?lat=51&lon=1&limit=21"} {
+		get(path, 400)
+	}
+	publish := func(generation, city string) {
+		t.Helper()
+		fixture(t, filepath.Join(root, "geocode", generation, Filename), city)
+		swap := filepath.Join(root, "geocode", "next")
+		if err := os.Symlink(generation, swap); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(swap, filepath.Join(root, "geocode", "current")); err != nil {
+			t.Fatal(err)
+		}
+		client.next = time.Time{}
+	}
+	publish("first", "Banff")
+	body := get("search?q=Banff&layer=place&layer=poi,address&lang=fr", 200)
+	var output Collection
+	if err := json.Unmarshal([]byte(body), &output); err != nil || output.Type != "FeatureCollection" || len(output.Features) == 0 {
+		t.Fatalf("Photon response: %s (%v)", body, err)
+	}
+	feature := output.Features[0]
+	if feature.Type != "Feature" || feature.Geometry.Type != "Point" || feature.Geometry.Coordinates != [2]float64{-115, 51} ||
+		feature.Properties.OSMType != "N" || feature.Properties.OSMID != 4 || feature.Properties.OSMKey != "place" ||
+		feature.Properties.OSMValue != "town" || feature.Properties.Extent != [4]float64{-115, 51, -115, 51} || strings.Contains(body, `"distance_m"`) {
+		t.Fatalf("unexpected Photon feature: %+v", feature)
+	}
+	get("search?q=B&lat=51&lon=-115", 200)
+	publish("second", "Canmore")
+	body = get("search?q="+url.QueryEscape("Banff"), 200)
+	if body != "{\"type\":\"FeatureCollection\",\"features\":[]}\n" || client.Loaded() != "second" {
+		t.Fatalf("query still serves previous generation: %s", body)
+	}
+	if body := get("search?q=Canmore", 200); !strings.Contains(body, `"name":"Canmore"`) {
+		t.Fatal(body)
+	}
+}

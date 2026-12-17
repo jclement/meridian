@@ -6,7 +6,7 @@
 > update this file in the same commit.
 
 meridian is a self-hosted map backend: **vector tiles** (OpenMapTiles schema), **routing**
-(Valhalla, plus an OSRM-compatible endpoint) and **elevation** (Copernicus 90 m). Coverage is
+(Valhalla, plus an OSRM-compatible endpoint) and **elevation** (Copernicus 90 m) and **geocoding** (OpenStreetMap). Coverage is
 limited to the regions the operator has loaded (initially North America); requests outside it
 return 404 (tiles) or a Valhalla "no route" error.
 
@@ -21,7 +21,7 @@ Most endpoints need an API key (`mrd_…`). Pass it any of these ways:
 - header `Authorization: Bearer mrd_…`;
 - header `X-API-Key: mrd_…`.
 
-A key can be limited to some endpoint groups (`tiles`, `routing`, `elevation`) and to some
+A key can be limited to some endpoint groups (`tiles`, `routing`, `elevation`, `geocode`) and to some
 browser origins. Ask the operator for a key; never commit one — read it from the app's env
 (suggested name: `MERIDIAN_API_KEY`). Errors are JSON:
 `{"error":{"code":"…","message":"…"}}` — 401 missing/bad key, 403 not allowed, 429 slow down
@@ -102,6 +102,49 @@ without an elevation have `elevation_m: null`.
 
 Data is 90 m resolution: fine for profiles, grades and hillshade, not for survey-grade work.
 
+## Geocoding
+
+Use an API key with the `geocode` group. The response follows Photon's GeoJSON feature
+format. The result geometry is a representative `Point` in longitude, latitude order.
+Attribute results to **© OpenStreetMap contributors**.
+
+```
+GET {{BASE_URL}}/geocode/v1/search?q=Banff&layer=place&limit=5&key=KEY
+GET {{BASE_URL}}/geocode/v1/reverse?lat=51.176&lon=-115.57&radius_m=250&key=KEY
+```
+
+- Search uses a prefix for the last word. Supply `lat` and `lon` together for proximity
+  ranking. Search accepts up to 160 UTF-8 bytes and 12 words. A one-character query needs
+  coordinates. The default limit is 10 and the maximum is 50.
+- Supply `bbox=minLon,minLat,maxLon,maxLat` to filter search. The endpoint accepts
+  `lang` and uses names from the index.
+- Reverse requires `lat` and `lon`. The default radius is 250 m and the maximum is
+  5,000 m. The default limit is 1 and the maximum is 20. An empty nearby search can fall
+  back to containing administrative areas or a nearby settlement.
+- Both endpoints accept repeated or comma-separated `layer` values from `place`, `poi`,
+  `street`, `address` and `admin`. Fallbacks respect the layer filter. Invalid parameters
+  return 400. A missing geocode generation returns 503 with code `no_data`.
+
+```json
+{
+  "type": "FeatureCollection",
+  "features": [{
+    "type": "Feature",
+    "geometry": {"type": "Point", "coordinates": [-115.57, 51.176]},
+    "properties": {
+      "osm_type": "N", "osm_id": 12345, "osm_key": "place", "osm_value": "town",
+      "type": "town", "name": "Banff", "state": "Alberta", "country": "Canada",
+      "countrycode": "CA", "extent": [-115.57, 51.176, -115.57, 51.176],
+      "label": "Banff, Alberta, Canada", "layer": "place"
+    }
+  }]
+}
+```
+
+Coordinates and identifiers in this example are illustrative. `extent` follows Photon order
+`[minLon,maxLat,maxLon,minLat]`. Reverse and proximity search add `distance_m` in meters.
+Properties such as `housenumber`, `street`, `postcode`, `city` and `county` appear when known.
+
 ## Status
 
 Open `{{BASE_URL}}/` or read `GET {{BASE_URL}}/api/v1/status` for the public snapshot.
@@ -109,13 +152,13 @@ It needs no API key, shares the public IP rate limit, and is cacheable for 30 se
 
 - `state` is `operational`, `loading`, or `degraded`. `version`, `base_url`,
   `generated_at`, `uptime_seconds` and `data_bytes` describe the gateway and live data.
-- `services` contains `tiles`, `routing` and `elevation` cards keyed by `name`. Each has
+- `services` contains `tiles`, `routing`, `elevation` and `geocode` cards keyed by `name`. Each has
   `state` (`up`, `loading`, or `no_data`), `public`, `next_refresh`, a nullable
   `generation` (`id`, `built_at`, `source_at`) and a nullable `build` (`phase`, `percent`, `eta`).
 - `coverage` supplies the published footprint's `service`, `regions`, `area_km2` and SVG
   `outline`, `graticule` and contextual `coastline` in a `0 0 720 410` view box.
 - `usage` contains `requests_today`, `requests_7d`, `requests_30d`, `tiles_served`,
-  `routes_computed`, `elevation_samples` and `hourly` buckets (`hour`, `requests`).
+  `routes_computed`, `elevation_samples`, `geocode_results` and `hourly` buckets (`hour`, `requests`).
 
 Timestamps are Unix seconds. A null date or percentage means it is unavailable. Usage
 counts gateway traffic. Today starts at midnight UTC, and the service-unit totals cover

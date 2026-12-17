@@ -125,10 +125,15 @@ wait_health healthz
 jq -nc --arg password "$MERIDIAN_ADMIN_PASSWORD" '{username:"admin",password:$password}' |
   request -c "$scratch/cookies" -H 'Content-Type: application/json' --data-binary @- "$MERIDIAN_PUBLIC_URL/admin/api/login" >/dev/null
 operator -X PUT -H 'Content-Type: application/json' -d '{"ids":["monaco"]}' "$MERIDIAN_PUBLIC_URL/admin/api/coverage" | jq -e '.ids == ["monaco"]'
-key=$(compose exec -T gateway meridian admin create-key --name tiny-extract --groups tiles,routing,elevation)
+key=$(compose exec -T gateway meridian admin create-key --name tiny-extract --groups tiles,routing,elevation,geocode)
 fixture_sql "CREATE TRIGGER fail_elevation_publish BEFORE INSERT ON generations WHEN NEW.dataset='elevation'
   BEGIN SELECT RAISE(ABORT,'fixture blocked publication'); END"
 compose up -d worker
+build_dataset geocode
+compose exec -T worker cat "/data/builds/$job/job.log" > "$scratch/geocode.log"
+grep 'Geocode peak RSS bytes' "$scratch/geocode.log"
+printf 'Monaco geocode.db bytes: %s\n' "$(compose exec -T worker stat -c %s /data/geocode/current/geocode.db)"
+printf 'Monaco indexed rows: %s\n' "$(compose exec -T worker spatialite -batch -bail /data/geocode/current/geocode.db 'SELECT count(*) FROM features;')"
 build_dataset elevation true
 build_dataset basemap
 build_dataset routing
@@ -144,5 +149,11 @@ request -D "$scratch/headers" -H "Authorization: Bearer $key" "$MERIDIAN_PUBLIC_
 grep -iq '^Access-Control-Allow-Origin: \*' "$scratch/headers"
 request -H "Authorization: Bearer $key" "$MERIDIAN_PUBLIC_URL/osrm/route/v1/walking/7.4201,43.7339;7.4231,43.7369?steps=true&overview=full&geometries=polyline6" | jq -e '.code=="Ok" and (.routes|length)>0'
 request -H "Authorization: Bearer $key" "$MERIDIAN_PUBLIC_URL/elevation/v1/point?lat=43.7339&lon=7.4201" | jq -e '(.elevation_m|type)=="number"'
+request -G -H "Authorization: Bearer $key" --data-urlencode 'q=Monaco' "$MERIDIAN_PUBLIC_URL/geocode/v1/search" |
+  jq -e '.type=="FeatureCollection" and .features[0].properties.name=="Monaco"'
+request -G -H "Authorization: Bearer $key" --data-urlencode 'q=Casino de Mont' --data-urlencode 'layer=poi' "$MERIDIAN_PUBLIC_URL/geocode/v1/search" |
+  jq -e 'any(.features[]; .properties.name | test("Casino de Monte.Carlo";"i"))'
+request -G -H "Authorization: Bearer $key" --data-urlencode 'lat=43.7391' --data-urlencode 'lon=7.4278' "$MERIDIAN_PUBLIC_URL/geocode/v1/reverse" |
+  jq -e '.features[0].properties | .country=="Monaco" and (.distance_m | type)=="number"'
 request "$MERIDIAN_PUBLIC_URL/admin/" | grep -q '<title>meridian</title>'
 printf 'Tiny-extract e2e passed.\n'

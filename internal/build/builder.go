@@ -205,6 +205,9 @@ func (b *Builder) sources(ctx context.Context, r *run) error {
 		parts = append(parts, region.Properties.ID+"="+source.Digest)
 	}
 	r.sourceHosts = slices.Sorted(maps.Keys(hosts))
+	if r.job.Dataset == "geocode" {
+		parts = append(parts, "geocode-index-v1")
+	}
 	if r.job.Dataset == "routing" {
 		raw, _ := json.Marshal(r.limits)
 		parts = append(parts, "valhalla-matrix-limit-v2", string(raw))
@@ -214,6 +217,9 @@ func (b *Builder) sources(ctx context.Context, r *run) error {
 }
 
 func (b *Builder) checkSourceSpace(ctx context.Context, r *run, input int64) error {
+	if r.job.Dataset == "geocode" {
+		return requireSpace(r.config.DataDir, input*4+(512<<20))
+	}
 	if r.job.Dataset != "routing" {
 		return requireSpace(r.config.DataDir, input*3+(256<<20))
 	}
@@ -290,6 +296,8 @@ func (r *run) build(ctx context.Context) (string, error) {
 		return r.routing(ctx)
 	case "elevation":
 		return r.elevation(ctx)
+	case "geocode":
+		return r.geocode(ctx)
 	default:
 		return "", fmt.Errorf("unknown dataset %q", r.job.Dataset)
 	}

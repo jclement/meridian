@@ -27,6 +27,8 @@ func (p Publisher) location(dataset, id string) (dir, target string) {
 		return filepath.Join(p.Dir, "tiles", "basemap"), id + ".pmtiles"
 	case "routing":
 		return filepath.Join(p.Dir, "valhalla"), id
+	case "geocode":
+		return filepath.Join(p.Dir, "geocode"), id
 	default:
 		return filepath.Join(p.Dir, "elevation"), id
 	}
@@ -34,7 +36,7 @@ func (p Publisher) location(dataset, id string) (dir, target string) {
 
 // Recover brings SQLite and the routing restart marker in line with published pointers.
 func (p Publisher) Recover(ctx context.Context) error {
-	for _, dataset := range []string{"basemap", "routing", "elevation"} {
+	for _, dataset := range jobs.Datasets() {
 		if err := p.reconcile(ctx, dataset); err != nil {
 			return err
 		}

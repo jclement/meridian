@@ -124,7 +124,7 @@ func TestPublicStatusSnapshotAndSharedRateLimit(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.State != "loading" || result.DataBytes != 5000 || result.Services[0].State != "up" || !result.Services[0].Public ||
+	if len(result.Services) != 4 || result.Services[3].Name != "geocode" || result.Services[3].State != "no_data" || result.State != "loading" || result.DataBytes != 5000 || result.Services[0].State != "up" || !result.Services[0].Public ||
 		result.Services[0].NextRefresh == nil || result.Services[1].State != "no_data" ||
 		result.Coverage.Area < 10000 || result.Coverage.Outline == "" || len(result.Coverage.Regions) != 1 ||
 		result.Coverage.Regions[0] != "Published region" || result.Usage.Today != 40 || result.Usage.TilesServed != 37 {

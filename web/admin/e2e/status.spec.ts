@@ -26,7 +26,7 @@ test('public status renders real seeded data without cross-origin or failed requ
   await expect(page).toHaveTitle('meridian · Service status')
   await expect(page.getByRole('heading', { level: 1 })).toContainText('meridian')
   await expect(page.getByLabel('Platform status: Loading data')).toBeVisible()
-  for (const name of ['Tiles', 'Routing', 'Elevation']) {
+  for (const name of ['Tiles', 'Routing', 'Elevation', 'Geocode']) {
     await expect(page.getByRole('article', { name, exact: true }).getByRole('heading')).toHaveText(name)
   }
   await expect(page.getByLabel('Routing status: Up')).toBeVisible()
@@ -62,6 +62,8 @@ test('public status renders real seeded data without cross-origin or failed requ
 
   await page.setViewportSize({ width: 1365, height: 940 })
   await page.emulateMedia({ colorScheme: 'dark' })
+  await expect(page.getByRole('article', { name: 'Geocode', exact: true })).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1365)
   await page.screenshot({ path: testInfo.outputPath('status-desktop.png'), fullPage: true })
   await page.getByRole('button', { name: 'Copy MapLibre style URL' }).click()
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(`${baseURL}/styles/light/style.json?key=KEY`)

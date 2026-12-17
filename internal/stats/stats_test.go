@@ -2,6 +2,8 @@
 package stats
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +69,35 @@ func TestPublicUsageWindows(t *testing.T) {
 		public.RoutesComputed != 1 || public.ElevationSamples != 15 || len(public.Hourly) != 168 ||
 		public.Hourly[167].Requests != 2 || public.Hourly[155].Requests != 1 || public.Hourly[166].Requests != 0 {
 		t.Fatalf("incorrect totals: %+v", public)
+	}
+}
+
+func TestGeocodeResultUnits(t *testing.T) {
+	db, err := db.Open(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	usage := New(db, db)
+	handler := usage.Observe("geocode", false, func(w http.ResponseWriter, r *http.Request) {
+		RecordGeocodeResults(r, 3)
+		if r.URL.Query().Has("error") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	for _, request := range []struct{ method, path string }{
+		{"GET", "/geocode/v1/search"}, {"GET", "/geocode/v1/search?error"}, {"HEAD", "/geocode/v1/search"},
+	} {
+		handler(httptest.NewRecorder(), httptest.NewRequest(request.method, request.path, nil))
+	}
+	if err := usage.flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	public, err := usage.PublicUsage(t.Context(), time.Now())
+	if err != nil || public.GeocodeResults != 3 || public.Today != 3 {
+		t.Fatalf("geocode usage = %+v, %v", public, err)
 	}
 }
 

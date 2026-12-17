@@ -1,4 +1,4 @@
-import { ArrowUpRight, Check, Clipboard, Layers3, Mountain, Route } from 'lucide-react'
+import { ArrowUpRight, Check, Clipboard, Layers3, Mountain, Route, Search } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import mark from './meridian.svg'
@@ -6,7 +6,7 @@ import './status.css'
 
 type Generation = { id: string; built_at: number | null; source_at: number | null }
 type Service = {
-  name: 'tiles' | 'routing' | 'elevation'
+  name: 'tiles' | 'routing' | 'elevation' | 'geocode'
   state: 'up' | 'loading' | 'no_data'
   public: boolean
   generation: Generation | null
@@ -16,7 +16,7 @@ type Service = {
 type Coverage = { service: string; regions: string[]; area_km2: number; outline: string; graticule: string; coastline: string }
 type Usage = {
   requests_today: number; requests_7d: number; requests_30d: number
-  tiles_served: number; routes_computed: number; elevation_samples: number
+  tiles_served: number; routes_computed: number; elevation_samples: number; geocode_results: number
   hourly: { hour: number; requests: number }[]
 }
 type Snapshot = {
@@ -30,6 +30,7 @@ const serviceStatus = { up: 'Up', loading: 'Loading', no_data: 'No data' }
 const services = {
   tiles: { label: 'Tiles', description: 'OpenMapTiles vector tiles', icon: Layers3, source: 'OSM extract' },
   routing: { label: 'Routing', description: 'Valhalla turn-by-turn navigation', icon: Route, source: 'OSM extract' },
+  geocode: { label: 'Geocode', description: 'Place search and reverse geocoding', icon: Search, source: 'OSM extract' },
   elevation: { label: 'Elevation', description: 'Terrain and elevation samples', icon: Mountain, source: 'Copernicus GLO-90' },
 }
 const number = new Intl.NumberFormat()
@@ -73,7 +74,7 @@ function StatusHome() {
         <Contours />
         <div className="hero-text">
           <h1 id="hero-title">meridian<span aria-hidden>.</span></h1>
-          <p>Vector tiles, turn-by-turn routing and elevation for North America</p>
+          <p>Vector tiles, turn-by-turn routing, elevation and geocoding</p>
           <div className="hero-status">
             <Pill state={state} label={overall[state]} subject="Platform" />
             {snapshot?.version && <span className="version">{snapshot.version}</span>}
@@ -215,6 +216,7 @@ function Numbers({ snapshot }: { snapshot: Snapshot }) {
         <Metric label="Tiles served" value={u.tiles_served} />
         <Metric label="Routes computed" value={u.routes_computed} />
         <Metric label="Elevation samples" value={u.elevation_samples} />
+        <Metric label="Geocode results" value={u.geocode_results} />
         <Metric label="Live data on disk" value={snapshot.data_bytes} format={formatBytes} />
         <Metric label="Gateway uptime" value={snapshot.uptime_seconds} format={formatUptime} />
       </div>
@@ -262,6 +264,7 @@ function DeveloperPanel({ base }: { base: string }) {
     { name: 'MapLibre style URL', body: `${base}/styles/light/style.json?key=KEY` },
     { name: 'Valhalla route', body: `curl -H 'Authorization: Bearer KEY' \\\n  --json '{"locations":[{"lat":51.0447,"lon":-114.0719},{"lat":51.1784,"lon":-115.5708}],"costing":"auto"}' \\\n  '${base}/valhalla/route'` },
     { name: 'OSRM route URL', body: `${base}/osrm/route/v1/driving/-114.072,51.045;-115.571,51.178?key=KEY` },
+    { name: 'Geocode search', body: `${base}/geocode/v1/search?q=Banff&key=KEY` },
     { name: 'Elevation point lookup', body: `${base}/elevation/v1/point?lat=51.05&lon=-114.07&key=KEY` },
   ]
   return <section className="section" aria-labelledby="developer-title">

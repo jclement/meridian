@@ -38,11 +38,20 @@ func (w *recorder) Write(body []byte) (int, error) {
 // Unwrap allows HTTP's ResponseController to reach the original writer.
 func (w *recorder) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-type elevationCollector struct{}
+type unitCollector struct{}
 
 // RecordElevationSamples counts samples with measured elevations in a successful response.
 func RecordElevationSamples(r *http.Request, count int) {
-	if record, ok := r.Context().Value(elevationCollector{}).(func(int)); ok {
+	recordUnits(r, count)
+}
+
+// RecordGeocodeResults counts features in a successful geocode response.
+func RecordGeocodeResults(r *http.Request, count int) {
+	recordUnits(r, count)
+}
+
+func recordUnits(r *http.Request, count int) {
+	if record, ok := r.Context().Value(unitCollector{}).(func(int)); ok {
 		record(count)
 	}
 }
@@ -66,8 +75,8 @@ func (a *Aggregator) Observe(group string, trust bool, next http.HandlerFunc) ht
 		if group == "tiles" {
 			entry.Cell, entry.Layer = requestTile(r)
 		}
-		if group == "elevation" {
-			r = r.WithContext(context.WithValue(r.Context(), elevationCollector{}, func(count int) { entry.Units = int64(count) }))
+		if group == "elevation" || group == "geocode" {
+			r = r.WithContext(context.WithValue(r.Context(), unitCollector{}, func(count int) { entry.Units = int64(count) }))
 		}
 		next(rec, r)
 		entry.Status, entry.Bytes = rec.status, rec.bytes

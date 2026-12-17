@@ -46,6 +46,16 @@ func (s *publicStatus) publishedCoverage(ctx context.Context, loaded map[string]
 			archive.Coverage, _ = geom.UnmarshalGeoJSON(body)
 		}
 	}
+	if archive.Coverage.IsEmpty() && live["geocode"] != nil {
+		g := live["geocode"]
+		service, archive.ID = "geocode", g.ID
+		if s.mapGeneration == service+"/"+archive.ID {
+			return s.coverage
+		}
+		if body, err := os.ReadFile(filepath.Join(s.dataDir, "geocode", g.ID, "geocode.db"+geo.CoverageSuffix)); err == nil {
+			archive.Coverage, _ = geom.UnmarshalGeoJSON(body)
+		}
+	}
 	if archive.Coverage.IsEmpty() {
 		service, archive.ID = "", ""
 	}
