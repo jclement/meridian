@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/jclement/meridian/internal/geo"
@@ -33,7 +34,7 @@ CREATE TABLE admin_shapes (id INTEGER PRIMARY KEY, shape BLOB NOT NULL, area REA
 CREATE VIRTUAL TABLE admin_bounds USING rtree(id, west, east, south, north);
 CREATE VIRTUAL TABLE settlements USING rtree(id, west, east, south, north);
 CREATE VIRTUAL TABLE points USING rtree(id, west, east, south, north);
-CREATE VIRTUAL TABLE names USING fts5(name,aliases,label,content='',tokenize='unicode61 remove_diacritics 2',prefix='2 3');
+CREATE VIRTUAL TABLE names USING fts5(name,aliases,label,content='',tokenize='unicode61 remove_diacritics 2');
 `
 
 var errGeometry = errors.New("OSM geometry has no valid representative point")
@@ -59,9 +60,14 @@ func openDB(path string, readonly bool) (*sql.DB, error) {
 
 type Progress func(label string, done, total int64)
 
+type BuildOptions struct {
+	Addresses bool
+	Trails    *HikingTrails
+}
+
 // Build consumes an Osmium GeoJSON sequence, enriches and indexes it, then syncs and renames the DB.
 // export returns only when both the stream consumer and the producing command have finished.
-func Build(ctx context.Context, path string, export func(func(io.Reader) error) error, progress Progress) error {
+func Build(ctx context.Context, path string, options BuildOptions, export func(func(io.Reader) error) error, progress Progress) error {
 	temp := path + ".tmp"
 	defer os.Remove(temp)
 	db, err := openDB(temp, false)
@@ -72,7 +78,7 @@ func Build(ctx context.Context, path string, export func(func(io.Reader) error) 
 	if _, err = db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("creating geocoder schema: %w", err)
 	}
-	if err = export(func(src io.Reader) error { return importOSM(ctx, db, src) }); err != nil {
+	if err = export(func(src io.Reader) error { return importOSM(ctx, db, src, options) }); err != nil {
 		return err
 	}
 	if err = buildContext(ctx, db, progress); err != nil {
@@ -103,7 +109,7 @@ type osmFeature struct {
 	Properties map[string]json.RawMessage `json:"properties"`
 }
 
-func importOSM(ctx context.Context, db *sql.DB, src io.Reader) error {
+func importOSM(ctx context.Context, db *sql.DB, src io.Reader, options BuildOptions) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -117,6 +123,57 @@ func importOSM(ctx context.Context, db *sql.DB, src io.Reader) error {
 	}
 	defer feature.Close()
 
+	insert := func(r record, shape geom.Geometry) error {
+		result, err := feature.ExecContext(ctx, r.OSMType, r.OSMID, r.OSMKey, r.OSMValue, r.Type, r.Layer, r.Name, normal(r.Name), r.aliases,
+			r.point.Lat, r.point.Lon, r.Extent[0], r.Extent[1], r.Extent[2], r.Extent[3], r.importance, r.HouseNumber, r.Street, r.Postcode, r.level, r.CountryCode)
+		if err != nil {
+			return err
+		}
+		if r.level != 0 || r.Layer == "place" && isSettlement(r.Type) {
+			id, err := result.LastInsertId()
+			if err != nil {
+				return err
+			}
+			if r.level != 0 {
+				return insertAdmin(ctx, tx, id, shape)
+			}
+			_, err = tx.ExecContext(ctx, "INSERT INTO settlements(id,west,east,south,north) VALUES (?,?,?,?,?)", id, r.point.Lon, r.point.Lon, r.point.Lat, r.point.Lat)
+			return err
+		}
+		return nil
+	}
+	err = readOSMFeatures(ctx, src, func(item osmFeature) error {
+		count := 1
+		if options.Addresses && item.Properties["addr:housenumber"] != nil && item.Properties["addr:street"] != nil {
+			count++
+		}
+		for i := range count {
+			r := osmRecord(item.Properties, i == 1, options.Addresses)
+			if r.Layer == "" {
+				continue
+			}
+			point, extent, shape, err := geometry(item.Geometry, r.level != 0)
+			// Incomplete extracts can contain ways and relations without usable geometry.
+			if err != nil {
+				continue
+			}
+			r.point, r.Extent = point, extent
+			if err := insert(r, shape); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if err := options.Trails.each(ctx, func(r record) error { return insert(r, geom.Geometry{}) }); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func readOSMFeatures(ctx context.Context, src io.Reader, visit func(osmFeature) error) error {
 	scanner := bufio.NewScanner(src)
 	scanner.Buffer(make([]byte, 64<<10), 128<<20)
 	for scanner.Scan() {
@@ -131,43 +188,11 @@ func importOSM(ctx context.Context, db *sql.DB, src io.Reader) error {
 		if err := json.Unmarshal(line, &item); err != nil {
 			return fmt.Errorf("reading Osmium GeoJSON sequence: %w", err)
 		}
-		for _, isAddress := range []bool{false, true} {
-			if isAddress && (item.Properties["addr:housenumber"] == nil || item.Properties["addr:street"] == nil) {
-				continue
-			}
-			r := osmRecord(item.Properties, isAddress)
-			if r.Layer == "" {
-				continue
-			}
-			point, extent, shape, err := geometry(item.Geometry, r.level != 0)
-			if err != nil {
-				continue
-			} // Incomplete extracts can contain ways and relations without usable geometry.
-			result, err := feature.ExecContext(ctx, r.OSMType, r.OSMID, r.OSMKey, r.OSMValue, r.Type, r.Layer, r.Name, normal(r.Name), r.aliases,
-				point.Lat, point.Lon, extent[0], extent[1], extent[2], extent[3], r.importance, r.HouseNumber, r.Street, r.Postcode, r.level, r.CountryCode)
-			if err != nil {
-				return err
-			}
-			if r.level != 0 || isSettlement(r.Type) && r.Layer == "place" {
-				id, err := result.LastInsertId()
-				if err != nil {
-					return err
-				}
-				if r.level != 0 {
-					err = insertAdmin(ctx, tx, id, shape)
-				} else {
-					_, err = tx.ExecContext(ctx, "INSERT INTO settlements VALUES (?,?,?,?,?)", id, point.Lon, point.Lon, point.Lat, point.Lat)
-				}
-				if err != nil {
-					return err
-				}
-			}
+		if err := visit(item); err != nil {
+			return err
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return scanner.Err()
 }
 
 func insertAdmin(ctx context.Context, tx *sql.Tx, id int64, shape geom.Geometry) error {
@@ -252,7 +277,7 @@ func indexFeatures(ctx context.Context, db *sql.DB, progress Progress) error {
 		if err := rows.Scan(&id, &name, &aliases, &label); err != nil {
 			return err
 		}
-		if _, err := insert.ExecContext(ctx, id, name, aliases, normal(label)); err != nil {
+		if _, err := insert.ExecContext(ctx, id, name, aliases, extraSearchTerms(name, aliases, label)); err != nil {
 			return err
 		}
 		done++
@@ -269,6 +294,19 @@ func indexFeatures(ctx context.Context, db *sql.DB, progress Progress) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// The FTS table is contentless. Index label terms only when they add words
+// unavailable in the primary and alternative names.
+func extraSearchTerms(name, aliases, label string) string {
+	existing := strings.Fields(name + " " + aliases)
+	var extra []string
+	for _, term := range strings.Fields(normal(label)) {
+		if !slices.Contains(existing, term) && !slices.Contains(extra, term) {
+			extra = append(extra, term)
+		}
+	}
+	return strings.Join(extra, " ")
 }
 
 // Validate checks the staged database and its spatial and text indexes before publication.

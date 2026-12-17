@@ -31,19 +31,23 @@ type match struct {
 
 func search(ctx context.Context, db *sql.DB, options searchOptions) ([]Feature, error) {
 	words := strings.Fields(options.query)
-	terms := make([]string, len(words))
-	for i, word := range words {
-		terms[i] = `"` + word + `"`
-	}
-	last := len(terms) - 1
-	terms[last] += "*"
+	last := len(words) - 1
+	prefixes := []string{words[last]}
 	if options.prefix != "" && options.prefix != words[last] {
-		terms[last] = "(" + terms[last] + ` OR "` + options.prefix + `"*)`
+		prefixes = append(prefixes, options.prefix)
 	}
 	if options.prefix == "st" {
-		terms[last] = "(" + terms[last] + ` OR "saint"*)`
+		prefixes = append(prefixes, "saint")
 	}
-	expression := strings.Join(terms, " AND ")
+	var terms []string
+	for _, word := range words[:last] {
+		terms = append(terms, `"`+word+`"`)
+	}
+	var alternatives []string
+	for _, prefix := range prefixes {
+		alternatives = append(alternatives, `"`+prefix+`"*`)
+	}
+	expression := strings.Join(append(terms, "("+strings.Join(alternatives, " OR ")+")"), " AND ")
 
 	// Bound the FTS walk before ranking. A separate indexed lookup always gives
 	// exact names a chance to rank, including exact names late in a common posting list.
@@ -78,13 +82,22 @@ func search(ctx context.Context, db *sql.DB, options searchOptions) ([]Feature, 
 	if options.box != nil {
 		boxes = append(boxes, *options.box)
 	}
+	checked := make(map[int64]bool)
 	for _, box := range boxes {
-		args := append(box.overlapArgs(), expression)
-		// Keep the spatial lookup bounded without reevaluating corpus-wide BM25 for each point.
-		err = collectMatches(ctx, db, `SELECT `+featureColumns+`,0.0 FROM
-		 (SELECT id FROM points WHERE `+overlap+` LIMIT 768) p
-		 CROSS JOIN names ON names.rowid=p.id CROSS JOIN features f ON f.id=p.id
-		 WHERE names MATCH ?`, args, accept)
+		err = collectLocalMatches(ctx, db, box, func(m match, name, aliases string) {
+			if checked[m.id] || !allowed(options.layers, m.Layer) {
+				return
+			}
+			checked[m.id] = true
+			if _, found := candidates[m.id]; found {
+				return
+			}
+			text := name + " " + aliases
+			if matchesTokens(strings.Fields(text), words[:last], prefixes) ||
+				matchesTokens(strings.Fields(text+" "+normal(m.Label)), words[:last], prefixes) {
+				accept(m)
+			}
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -108,6 +121,43 @@ func search(ctx context.Context, db *sql.DB, options searchOptions) ([]Feature, 
 		return cmp.Compare(a.id, b.id)
 	})
 	return features(ranked, options.limit, options.near != nil), nil
+}
+
+// Match the bounded spatial sample in Go. Using MATCH once for each point
+// reopens the same FTS prefix query hundreds of times.
+func collectLocalMatches(ctx context.Context, db *sql.DB, box bounds, accept func(match, string, string)) error {
+	rows, err := db.QueryContext(ctx, `SELECT `+featureColumns+`,f.norm_name,f.aliases FROM
+	 (SELECT id FROM points WHERE `+overlap+` LIMIT 768) p
+	 CROSS JOIN features f ON f.id=p.id`, box.overlapArgs()...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var m match
+		var name, aliases string
+		if err := rows.Scan(append(m.scanFields(), &name, &aliases)...); err != nil {
+			return err
+		}
+		accept(m, name, aliases)
+	}
+	return rows.Err()
+}
+
+func matchesTokens(text, words, prefixes []string) bool {
+	for _, word := range words {
+		if !slices.Contains(text, word) {
+			return false
+		}
+	}
+	for _, word := range text {
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(word, prefix) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func collectMatches(ctx context.Context, db *sql.DB, query string, args []any, accept func(match)) error {

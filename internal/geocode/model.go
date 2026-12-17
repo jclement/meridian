@@ -109,7 +109,7 @@ var placeRanks = map[string]int{
 	"quarter": 50, "locality": 46, "island": 50, "islet": 42, "isolated_dwelling": 43,
 }
 
-func osmRecord(props map[string]json.RawMessage, address bool) record {
+func osmRecord(props map[string]json.RawMessage, address, addressesEnabled bool) record {
 	get := func(key string) string {
 		var value string
 		_ = json.Unmarshal(props[key], &value)
@@ -132,7 +132,9 @@ func osmRecord(props map[string]json.RawMessage, address bool) record {
 	if r.Name == "" {
 		r.Name = get("name:en")
 	}
-	r.HouseNumber, r.Street, r.Postcode = get("addr:housenumber"), get("addr:street"), get("addr:postcode")
+	if addressesEnabled {
+		r.HouseNumber, r.Street, r.Postcode = get("addr:housenumber"), get("addr:street"), get("addr:postcode")
+	}
 
 	switch {
 	case address && r.HouseNumber != "" && r.Street != "" && (r.OSMType == "N" || r.OSMType == "W" && get("building") != "" && get("building") != "no"):
@@ -158,17 +160,25 @@ func osmRecord(props map[string]json.RawMessage, address bool) record {
 		value := get("place")
 		r.Layer, r.Type, r.OSMKey, r.OSMValue, r.importance = "place", value, "place", value, placeRanks[value]
 	case r.Name != "":
-		for _, key := range []string{"amenity", "shop", "tourism", "leisure", "historic", "office", "craft", "aeroway", "railway", "public_transport", "natural", "waterway", "water", "boundary", "highway", "mountain_pass"} {
-			value := get(key)
-			if isPOI(key, value) {
-				r.Layer, r.Type, r.OSMKey, r.OSMValue, r.importance = "poi", value, key, value, 30
+		for _, rule := range poiTags {
+			value := get(rule.key)
+			if value != "" && value != "no" && (len(rule.values) == 0 || slices.Contains(rule.values, value)) {
+				r.Layer, r.Type, r.OSMKey, r.OSMValue, r.importance = "poi", value, rule.key, value, 30
 				break
 			}
 		}
-		if r.Layer == "" && r.OSMType == "W" && get("highway") != "" {
+		if r.Layer == "" && r.OSMType == "W" && slices.Contains(streetHighways, get("highway")) {
 			r.Layer, r.Type, r.OSMKey, r.OSMValue, r.importance = "street", "street", "highway", get("highway"), 23
 		}
 	}
+	if r.Layer == "" {
+		return record{}
+	}
+	populateNamesAndImportance(&r, get)
+	return r
+}
+
+func populateNamesAndImportance(r *record, get func(string) string) {
 	names := []string{normal(r.Name)}
 	for _, key := range []string{"name:en", "alt_name", "short_name", "official_name", "old_name"} {
 		for name := range strings.SplitSeq(get(key), ";") {
@@ -184,34 +194,44 @@ func osmRecord(props map[string]json.RawMessage, address bool) record {
 	if get("wikidata") != "" || get("wikipedia") != "" {
 		r.importance += 8
 	}
-	return r
 }
 
-func isPOI(key, value string) bool {
-	if value == "" || value == "no" {
-		return false
+var streetHighways = []string{
+	"motorway", "trunk", "primary", "secondary", "tertiary", "unclassified",
+	"residential", "living_street", "pedestrian",
+}
+
+var poiTags = []struct {
+	key    string
+	values []string
+}{
+	{"amenity", nil}, {"shop", nil}, {"tourism", nil}, {"leisure", nil},
+	{"historic", nil}, {"office", nil}, {"craft", nil},
+	{"aeroway", []string{"aerodrome", "terminal"}},
+	{"railway", []string{"station"}}, {"public_transport", []string{"station"}},
+	{"natural", []string{"peak", "volcano", "saddle", "glacier", "water", "bay", "beach", "cape", "spring", "cave_entrance", "ridge"}},
+	{"waterway", []string{"river", "waterfall"}},
+	{"water", []string{"lake", "reservoir"}},
+	{"boundary", []string{"national_park", "protected_area"}},
+	{"highway", []string{"trailhead"}}, {"mountain_pass", []string{"yes"}},
+}
+
+// OSMFilters selects useful geometry and leaves the name and compound tag checks to
+// the importer. Osmium combines expressions with OR and retains referenced objects.
+func OSMFilters(addresses bool) []string {
+	filters := []string{"nwr/place", "wr/boundary=administrative", "r/route=hiking",
+		"w/highway=" + strings.Join(streetHighways, ",")}
+	for _, rule := range poiTags {
+		filter := "nwr/" + rule.key
+		if len(rule.values) != 0 {
+			filter += "=" + strings.Join(rule.values, ",")
+		}
+		filters = append(filters, filter)
 	}
-	switch key {
-	case "amenity", "shop", "tourism", "leisure", "historic", "office", "craft":
-		return true
-	case "aeroway":
-		return value == "aerodrome" || value == "terminal"
-	case "railway", "public_transport":
-		return value == "station"
-	case "natural":
-		return slices.Contains([]string{"peak", "volcano", "saddle", "glacier", "water", "bay", "beach", "cape", "spring", "cave_entrance", "ridge"}, value)
-	case "waterway":
-		return value == "river" || value == "waterfall"
-	case "water":
-		return value == "lake" || value == "reservoir"
-	case "boundary":
-		return value == "national_park" || value == "protected_area"
-	case "highway":
-		return value == "trailhead"
-	case "mountain_pass":
-		return value == "yes"
+	if addresses {
+		filters = append(filters, "nw/addr:housenumber")
 	}
-	return false
+	return filters
 }
 
 func geometry(raw []byte, area bool) (geo.Point, [4]float64, geom.Geometry, error) {

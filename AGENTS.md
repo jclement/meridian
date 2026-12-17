@@ -121,6 +121,9 @@ GET {{BASE_URL}}/geocode/v1/reverse?lat=51.176&lon=-115.57&radius_m=250&key=KEY
 - Reverse requires `lat` and `lon`. The default radius is 250 m and the maximum is
   5,000 m. The default limit is 1 and the maximum is 20. An empty nearby search can fall
   back to containing administrative areas or a nearby settlement.
+- The `address` layer is accepted on every installation and returns an empty collection
+  on builds that omit addresses. Operators can set `MERIDIAN_GEOCODE_ADDRESSES=1` on
+  the worker and publish a new geocode generation to enable it.
 - Both endpoints accept repeated or comma-separated `layer` values from `place`, `poi`,
   `street`, `address` and `admin`. Fallbacks respect the layer filter. Invalid parameters
   return 400. A missing geocode generation returns 503 with code `no_data`.

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -43,7 +44,7 @@ func fixture(t *testing.T, file string, city string) {
 	if err := os.MkdirAll(filepath.Dir(file), 0750); err != nil {
 		t.Fatal(err)
 	}
-	err := Build(t.Context(), file, func(consume func(io.Reader) error) error { return consume(strings.NewReader(content)) }, func(string, int64, int64) {})
+	err := Build(t.Context(), file, BuildOptions{Addresses: true}, func(consume func(io.Reader) error) error { return consume(strings.NewReader(content)) }, func(string, int64, int64) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +174,9 @@ func TestGeocodeHTTPAndGenerationSwitch(t *testing.T) {
 		feature.Properties.OSMValue != "town" || feature.Properties.Extent != [4]float64{-115, 51, -115, 51} || strings.Contains(body, `"distance_m"`) {
 		t.Fatalf("unexpected Photon feature: %+v", feature)
 	}
-	get("search?q=B&lat=51&lon=-115", 200)
+	if body := get("search?q=B&lat=51&lon=-115", 200); !strings.Contains(body, `"name":"Banff"`) {
+		t.Fatalf("spatial type-ahead results = %s", body)
+	}
 	publish("second", "Canmore")
 	body = get("search?q="+url.QueryEscape("Banff"), 200)
 	if body != "{\"type\":\"FeatureCollection\",\"features\":[]}\n" || client.Loaded() != "second" {
@@ -181,5 +184,79 @@ func TestGeocodeHTTPAndGenerationSwitch(t *testing.T) {
 	}
 	if body := get("search?q=Canmore", 200); !strings.Contains(body, `"name":"Canmore"`) {
 		t.Fatal(body)
+	}
+}
+
+func TestSlimGeocodeSources(t *testing.T) {
+	trails := &HikingTrails{}
+	err := trails.ReadRelations(strings.NewReader(`<osm>
+	  <relation id="50"><member type="way" ref="11"/><member type="relation" ref="52"/><tag k="route" v="hiking"/><tag k="name" v="Foothill Trail"/></relation>
+	  <relation id="51"><member type="way" ref="11"/><tag k="route" v="bus"/><tag k="name" v="Bus route"/></relation>
+	  <relation id="52"><member type="way" ref="12"/><member type="relation" ref="50"/></relation>
+	  <relation id="53"><member type="way" ref="11"/><tag k="route" v="hiking"/></relation>
+	</osm>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := func(west, east float64) string {
+		return fmt.Sprintf(`{"type":"LineString","coordinates":[[%f,51],[%f,51]]}`, west, east)
+	}
+	if err := trails.ReadWays(t.Context(), strings.NewReader(
+		object(11, "way", `"highway":"path"`, line(-115.02, -115.01))+
+			object(12, "way", `"highway":"track"`, line(-115.01, -114.95)))); err != nil {
+		t.Fatal(err)
+	}
+
+	source := object(1, "node", `"name":"Banff","place":"town"`, point(-115, 51)) +
+		object(2, "node", `"amenity":"cafe","name":"Summit Café","addr:housenumber":"7","addr:street":"Main Street"`, point(-115, 51)) +
+		object(3, "node", `"addr:housenumber":"123","addr:street":"Main Street"`, point(-115, 51)) +
+		object(4, "way", `"name":"Named Footway","highway":"footway"`, line(-115.1, -115.02)) +
+		object(5, "way", `"name":"Named Service","highway":"service"`, line(-115.1, -115.02)) +
+		object(6, "way", `"name":"Named Track","highway":"track"`, line(-115.1, -115.02)) +
+		object(7, "way", `"name":"Named Building","building":"yes"`, line(-115.1, -115.02)) +
+		object(8, "way", `"name":"Named Landuse","landuse":"residential"`, line(-115.1, -115.02)) +
+		object(9, "way", `"name":"Main St","highway":"residential"`, line(-115.02, -115.01)) +
+		object(10, "way", `"name":"Main Street","highway":"tertiary"`, line(-115.01, -114.97)) +
+		object(54, "node", `"name":"Canmore","place":"town"`, point(-115.5, 51)) +
+		object(55, "way", `"name":"Main Street","highway":"residential"`, line(-115.52, -115.51))
+	for _, enabled := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), Filename)
+		err := Build(t.Context(), path, BuildOptions{Addresses: enabled, Trails: trails},
+			func(consume func(io.Reader) error) error { return consume(strings.NewReader(source)) }, func(string, int64, int64) {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		db, err := openDB(path, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		var addresses, streets, pois, nonStreet int
+		err = db.QueryRowContext(t.Context(), `SELECT sum(layer='address'),sum(layer='street'),sum(layer='poi'),
+			sum(name LIKE 'Named %' OR name='Bus route') FROM features`).Scan(&addresses, &streets, &pois, &nonStreet)
+		expectedAddresses := 0
+		if enabled {
+			expectedAddresses = 2
+		}
+		if err != nil || addresses != expectedAddresses || streets != 2 || pois != 2 || nonStreet != 0 {
+			t.Fatalf("addresses enabled=%t -> addresses=%d streets=%d pois=%d excluded=%d: %v", enabled, addresses, streets, pois, nonStreet, err)
+		}
+		results, err := search(t.Context(), db, searchOptions{query: "123 main street", layers: []string{"address"}, limit: 5})
+		if err != nil || (len(results) > 0) != enabled {
+			t.Fatalf("address layer for enabled=%v returned %+v, %v", enabled, results, err)
+		}
+		results, err = search(t.Context(), db, searchOptions{query: "foothill tra", layers: []string{"poi"}, limit: 5})
+		if err != nil || len(results) != 1 || results[0].Properties.OSMType != "R" || results[0].Properties.OSMID != 50 ||
+			results[0].Properties.Extent != [4]float64{-115.02, 51, -114.95, 51} {
+			t.Fatalf("hiking relation result = %+v, %v", results, err)
+		}
+	}
+	for _, enabled := range []bool{false, true} {
+		filters := OSMFilters(enabled)
+		if slices.Contains(filters, "nw/addr:housenumber") != enabled ||
+			slices.Contains(filters, "nwr/name") || !slices.Contains(filters, "r/route=hiking") ||
+			slices.Contains(filters, "w/highway") {
+			t.Fatalf("unexpected filter with addresses=%t: %v", enabled, filters)
+		}
 	}
 }

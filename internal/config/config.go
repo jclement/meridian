@@ -17,6 +17,7 @@ type Config struct {
 	PublicURL, ValhallaURL          *url.URL
 	Listen, DataDir, WorkerJavaHeap string
 	TrustCloudflare                 bool
+	GeocodeAddresses                bool
 	WorkerThreads                   int
 	OSMMirrors                      map[string]string
 	LogLevel                        slog.Level
@@ -52,6 +53,10 @@ func Load() (Config, error) {
 	cfg.TrustCloudflare, err = strconv.ParseBool(env("MERIDIAN_TRUST_CLOUDFLARE", "false"))
 	if err != nil {
 		return cfg, fmt.Errorf("MERIDIAN_TRUST_CLOUDFLARE: %w", err)
+	}
+	cfg.GeocodeAddresses, err = strconv.ParseBool(env("MERIDIAN_GEOCODE_ADDRESSES", "false"))
+	if err != nil {
+		return cfg, fmt.Errorf("MERIDIAN_GEOCODE_ADDRESSES: %w", err)
 	}
 	if err := cfg.LogLevel.UnmarshalText([]byte(env("MERIDIAN_LOG_LEVEL", "info"))); err != nil {
 		return cfg, fmt.Errorf("MERIDIAN_LOG_LEVEL: %w", err)

@@ -52,10 +52,10 @@ cache immediately. Already-cached URL-keyed tiles can remain available for their
 ## Sizing
 
 For North America, plan for 8–16 vCPUs, 32 GiB RAM, and a 500 GB NVMe volume. Dataset storage
-is estimated at 100–160 GB with geocoding and 290–380 GB during a refresh, plus geocode
+is estimated at 83–125 GB with geocoding and 255–310 GB during a refresh, plus geocode
 build scratch. These are planning estimates. The [design](DESIGN.md#measured-monaco-smoke-build)
 records measured results for
-the much smaller Monaco integration build. The default worker limit is 22 GiB and the
+Monaco, Delaware and Alberta. The default worker limit is 22 GiB and the
 Planetiler heap is 16 GiB.
 
 Elevation logs report the worker counts used for HGT conversion, terrain patches and
@@ -68,7 +68,10 @@ Build `geocode` from Datasets or with `meridian admin build geocode`. The worker
 a read-only SQLite index for the chosen OSM coverage. The Datasets page offers **Search
 places** once a generation is published. With a key scoped to `geocode`, clients can call
 `GET /geocode/v1/search?q=Banff` and `GET /geocode/v1/reverse?lat=51.176&lon=-115.57`.
-Responses use Photon-shaped GeoJSON. Geocoding is optional for gateway readiness.
+Responses use Photon-shaped GeoJSON. The default index covers named places and POIs,
+named streets, and named hiking routes. Set `MERIDIAN_GEOCODE_ADDRESSES=1` in the
+Compose `.env`, recreate the worker, and rebuild geocode to include house numbers and
+streets. Geocoding is optional for gateway readiness.
 See the [client API guide](AGENTS.md#geocoding) for limits and examples.
 
 ## Map and elevation attribution
@@ -170,6 +173,7 @@ admin browser.
 | `MERIDIAN_WORKER_JAVA_XMX` | `16g` | Planetiler Java heap, with headroom under the worker limit |
 | `MERIDIAN_WORKER_MEMORY_LIMIT` | `22g` in Compose | Worker container memory cap |
 | `MERIDIAN_OSM_MIRRORS` | Empty | Comma-separated Geofabrik region IDs and HTTPS PBF mirror URLs |
+| `MERIDIAN_GEOCODE_ADDRESSES` | `0` | Set to `1` to include addresses on the next geocode build |
 | `MERIDIAN_LOG_LEVEL` | `info` | Structured log level |
 | `MERIDIAN_HOST_DATA_DIR` | `./data` relative to `deploy/` | Compose bind-mount source |
 | `MERIDIAN_SRC_DIR` | `..` | Source checkout relative to the Compose file |

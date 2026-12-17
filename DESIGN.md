@@ -15,7 +15,7 @@ record why here.
    MapLibre/Mapbox mobile SDK. meridian therefore must also serve what a vector client needs:
    style JSON, glyphs (fonts) and sprites. Raster can be added later as a sidecar.
 2. **Lightweight built-in geocoder.** SQLite FTS5 and R*Tree index OSM places, POIs,
-   streets, addresses and limited administrative boundaries. Photon remains the upgrade path.
+   streets, hiking routes and limited administrative boundaries. Address indexing is opt-in. Photon remains the upgrade path.
 3. **Routing: Valhalla.** Its native API is passed through; an OSRM-compatible route endpoint
    is provided via Valhalla's `format=osrm`.
 4. **Elevation: Copernicus GLO-90 (90 m).** Used three ways: Valhalla's elevation data (route
@@ -205,14 +205,19 @@ terrain pool runs one tiler process per patch. SQLite stages overview contributi
 scratch so they can be composited in the original patch order before filling transparent
 pixels with the encoding for sea level.
 
-The geocode builder uses Osmium to filter named features, addresses and admin candidates while
-retaining referenced geometry. It streams GeoJSON sequences through a sparse disk-backed
-node-location index. The worker assigns OSM categories, ranks features by type, population
+The geocode builder filters OSM by supported place, POI, highway, administrative and
+hiking tags while retaining referenced geometry. Osmium combines those tag rules with
+OR. The importer checks names and compound tag requirements before creating rows.
+`MERIDIAN_GEOCODE_ADDRESSES=1` enables address filtering and indexing for the next
+published generation. The default build skips the address filter. Osmium streams
+GeoJSON sequences through a sparse disk-backed node-location index. The worker assigns OSM categories, ranks features by type, population
 and linked Wikidata or Wikipedia, and keeps in-polygon representative points for areas.
 It looks up simplified level 2, 4, 6 and 8 admin geometries using R*Tree and point-in-polygon.
 A level 8 area supplies the city, with the nearest city, town or village within 40 km as
-fallback. Named highway ways collapse by normalized name and nearest settlement, merging
-their extents. Where no settlement is nearby, the containing admin area or a small grid cell
+fallback. Named motorway through tertiary roads, residential and unclassified roads,
+living streets and pedestrian streets collapse by normalized name and nearest settlement,
+merging their extents. Named hiking relations produce one POI per relation, with a
+representative point on a member way and an extent covering its available member ways. Where no settlement is nearby, the containing admin area or a small grid cell
 keeps separate roads from being grouped across distant areas. Build progress shows source
 bytes during filtering and exporting, then rows during context assignment and indexing.
 The worker compacts and syncs the database, checks SQLite integrity, and checks that a
@@ -322,8 +327,10 @@ JSON `{ "error": { "code": "…", "message": "…" } }` with proper status codes
 
 `GET /geocode/v1/search` ranks a bounded set of FTS5 matches by BM25, exact name,
 importance and optional proximity. Query and indexed text use lowercase, diacritic
-folding and common North American abbreviations. An exact-name index and bounded local
-R*Tree lookup supplement the FTS candidate scan. The last word uses prefix matching.
+folding and common North American abbreviations. A contentless FTS table indexes
+the name, alternate names and label terms that add context. An exact-name index and bounded local
+R*Tree lookup supplement the FTS candidate scan. The proximity lookup matches those
+local candidates against the same normalized tokens in Go. The last word uses prefix matching.
 `GET /geocode/v1/reverse` finds nearby representative points by great-circle distance
 and can return an administrative or settlement fallback. Both return Photon-shaped
 FeatureCollections. See [AGENTS.md](AGENTS.md#geocoding) for options and limits.
@@ -421,9 +428,9 @@ For **North America** with the decisions above (vector tiles, SQLite geocoder, 9
 | Basemap PMTiles z0–14 | ~20–30 GB | ~16 GB heap | ~1 h |
 | Valhalla graph | ~25–35 GB | 16–32 GB | 3–6 h |
 | Elevation (HGT + terrain PMTiles z0–11) | ~20–40 GB | 4–8 GB | 1–2 h |
-| Geocoder (one live generation) | ~20–38 GB by regional byte ratios | ~4–12 GiB provisional | ~4–8 h by two-CPU Delaware extrapolation |
-| **Live total** | **~100–160 GB** | | |
-| During a refresh (old + new + scratch) | **~290–380 GB peak**, plus geocode build scratch | | |
+| Geocoder (one live generation) | ~2.4 GB from Alberta | Alberta peak 2.16 GiB Osmium, 322 MiB worker | ~105 min at measured two-CPU throughput |
+| **Live total** | **~83–125 GB** | | |
+| During a refresh (old + new + scratch) | **~255–310 GB peak**, plus geocode build scratch | | |
 
 **Recommended VM:** 8–16 vCPU, **32 GB RAM**, **500 GB NVMe**. Serving alone needs ~4–8 GB
 RAM (PMTiles and the Valhalla tar are memory-mapped; more RAM = more page cache = faster).
@@ -445,7 +452,7 @@ build durations, including source retrieval and validation. These measurements c
 | Basemap | 434,313 | 8 |
 | Routing | 8,189,275 | 21 |
 
-The 2026-12-17 geocode smoke build indexed **1,643 rows** from a 708,688-byte Monaco
+The original 2026-12-17 geocode build, before address opt-in and the narrower filters, indexed **1,643 rows** from a 708,688-byte Monaco
 PBF. The database occupied **704,512 bytes** (704,947 bytes for the generation
 including the coverage file). The catalog recorded **7, 14 and 44 seconds** in
 three runs, including source retrieval and validation. In the final run, Osmium
@@ -456,20 +463,66 @@ so the RSS figures cover this job and startup. They are individual process peaks
 The smoke test searched for Monaco, matched the Casino de Monte-Carlo by prefix
 and reverse-geocoded a point in Monte Carlo.
 
-As a larger reference, Delaware indexed 95,819 rows from a 22,331,470-byte PBF
-into a 41,754,624-byte database. A cold run took 62 seconds including download.
-A cached run took 33 seconds. On the cached run, filtering took 13.3 seconds and
-export, context, indexing and compaction took another 17.1 seconds. The worker
-and largest child peaked at 249,675,776 and 2,283,614,208 bytes RSS.
+### Slim geocoder measurements
 
-For a 20 GB North America PBF, linear disk extrapolation from both extracts gives
-20–38 GB per generation. Scaling the two-CPU Delaware run by source bytes gives
-about four hours for the work after filtering and about eight hours with filtering.
-Feature density, fixed Osmium startup costs, storage and VM concurrency can shift
-those extrapolations substantially. The provisional build RAM range allows for
-larger Osmium maps and file-backed index pages. These estimates exceed the few-GB
-and sub-hour targets. A North America build and the 50 ms search p95 target still
-need measurement.
+The Docker worker ran on two vCPUs with an 8 GiB container limit and cached
+Geofabrik input. Alberta was the 2026-12-16 extract. Address indexing was off.
+Hiking routes are included in the POI counts.
+
+| Region | PBF bytes | Database bytes | Admin | Place | POI | Street | Address | Hiking routes |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Delaware | 22,331,470 | 11,173,888 | 62 | 1,631 | 8,977 | 21,745 | 0 | 19 |
+| Alberta | 353,108,967 | 41,717,760 | 462 | 3,093 | 58,437 | 55,654 | 0 | 133 |
+
+| Phase or peak | Delaware | Alberta |
+|---|---:|---:|
+| Filter source PBF | 4.5 s | 33.5 s |
+| Collect and assemble hiking ways | 8.3 s | 8.7 s |
+| Export and import GeoJSON | 27.3 s | 34.9 s |
+| Assign context and consolidate streets | 4.1 s | 28.1 s |
+| Build FTS and point indexes | 0.6 s | 2.9 s |
+| Compact and sync SQLite | 0.7 s | 2.0 s |
+| Validate | 1.5 s | 0.7 s |
+| Catalog build wall time | 48 s | 112 s |
+| Worker peak RSS | 104.1 MiB | 321.9 MiB |
+| Largest Osmium child peak RSS | 2.15 GiB | 2.16 GiB |
+
+Each worker ran geocode as its first job so the RSS high-water marks reflect
+startup and that job. The original Delaware index was 41,754,624 bytes with
+95,819 rows and took 33 seconds on a cached-input run. The slim Delaware index
+used 73% less disk. Its measured build took longer.
+
+To compare FTS layouts, three gateways served the same Alberta rows. Requests
+were interleaved in randomized order across the gateways, with 300 requests per
+mode and layout after warmup. Search used 3–12 character prefixes sampled from
+place and POI names. Proximity queries used their coordinates. Reverse queries
+sampled nearby points. Every measured response returned HTTP 200.
+
+| Extra FTS prefix indexes | SQLite bytes | Search p50 / p95 | Proximity search p50 / p95 | Reverse p95 |
+|---|---:|---:|---:|---:|
+| None | 41,717,760 | 1.36 / 7.38 ms | 4.56 / 11.99 ms | 1.63 ms |
+| 3 | 44,249,088 | 1.30 / 7.74 ms | 4.60 / 11.07 ms | 1.61 ms |
+| 2 and 3 | 46,809,088 | 1.25 / 7.19 ms | 4.66 / 12.20 ms | 1.50 ms |
+
+The final worker builds were also tested over 300 requests per mode:
+
+| Region | Search p50 / p95 | Proximity search p50 / p95 | Reverse p95 |
+|---|---:|---:|---:|
+| Delaware | 4.04 / 14.92 ms | 11.67 / 32.33 ms | 7.42 ms |
+| Alberta | 1.11 / 5.54 ms | 4.05 / 9.77 ms | 1.10 ms |
+
+The shipped schema uses FTS5 prefix queries against the main term index. The
+extra indexes used 2.5–5.1 MB, with less than a millisecond of measured p95
+benefit in any query mode.
+Feature rows occupied 26.8 MB of the 41.7 MB Alberta database, the point R*Tree
+6.2 MB, FTS 4.4 MB and the exact-name index 3.2 MB.
+
+Scaling linearly from Alberta's 353 MB input to a 20 GB North America input puts
+one generation at about **2.4 GB** and cached-input build time at **105 minutes**
+at the same two-CPU throughput. Export and import of GeoJSON took 31% of the
+Alberta build, PBF filtering took 30%, and context assignment and street
+consolidation took 25%. North America build time at 14 threads, peak build RAM
+and search latency remain unmeasured.
 
 ## 11. Project layout (suggested)
 

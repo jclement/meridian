@@ -30,12 +30,20 @@ func (r *run) geocode(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// The filters are OR expressions. Go checks the full tag combinations after export.
-	if err := r.observeCommand(ctx, filterProgress, "osmium", "tags-filter", "--progress", "--remove-tags",
-		"-o", filtered, r.pbf, "nwr/name", "nwr/name:en", "nw/addr:housenumber", "r/boundary=administrative"); err != nil {
+	addresses := r.config.GeocodeAddresses
+	if err := r.observeCommand(ctx, filterProgress, "osmium", append(
+		[]string{"tags-filter", "--progress", "--remove-tags", "-o", filtered, r.pbf},
+		geocode.OSMFilters(addresses)...)...); err != nil {
 		return "", err
 	}
 
+	_, _ = fmt.Fprintf(r.log, "Geocode source filter finished after %s\n", time.Since(started).Round(time.Millisecond))
+	var trails geocode.HikingTrails
+	if err := r.hikingTrails(ctx, filtered, &trails); err != nil {
+		return "", err
+	}
+
+	_, _ = fmt.Fprintf(r.log, "Geocode hiking geometry finished after %s\n", time.Since(started).Round(time.Millisecond))
 	path := filepath.Join(staged, geocode.Filename)
 	export := func(consume func(io.Reader) error) error {
 		_, _ = fmt.Fprintf(r.log, "Geocode export starts after %s\n", time.Since(started).Round(time.Millisecond))
@@ -43,10 +51,11 @@ func (r *run) geocode(ctx context.Context) (string, error) {
 		if err != nil {
 			return err
 		}
-		return r.exportGeocoding(ctx, filtered, locations, exportProgress, consume)
+		return r.streamOsmium(ctx, exportProgress, consume, "export", "--progress", "-f", "geojsonseq",
+			"-a", "type,id", "-i", "sparse_file_array,"+locations, filtered)
 	}
 	label := ""
-	err = geocode.Build(ctx, path, export, func(next string, done, total int64) {
+	err = geocode.Build(ctx, path, geocode.BuildOptions{Addresses: addresses, Trails: &trails}, export, func(next string, done, total int64) {
 		if label != next {
 			_, _ = fmt.Fprintf(r.log, "%s after %s\n", next, time.Since(started).Round(time.Millisecond))
 			unit := "rows"
@@ -75,17 +84,43 @@ func (r *run) geocode(ctx context.Context) (string, error) {
 	if err := syncDirectory(staged); err != nil {
 		return "", err
 	}
+	_, _ = fmt.Fprintf(r.log, "Geocode validation finished after %s\n", time.Since(started).Round(time.Millisecond))
 	_, _ = fmt.Fprintf(r.log, "Geocode peak RSS bytes (worker / largest child): %d / %d\n", peakRSS(unix.RUSAGE_SELF), peakRSS(unix.RUSAGE_CHILDREN))
 	return staged, nil
 }
 
-func (r *run) exportGeocoding(ctx context.Context, input, locations string, progress func(string), consume func(io.Reader) error) error {
+// Osmium's ordinary export supports multipolygon and boundary relations. Export
+// hiking ways separately so untagged members can contribute without exporting
+// every node in the main geocode extract.
+func (r *run) hikingTrails(ctx context.Context, input string, trails *geocode.HikingTrails) error {
+	filtered := filepath.Join(r.stage, "geocode-hiking.osm.pbf")
+	defer os.Remove(filtered)
+	progress, err := r.osmiumProgress("Finding hiking route members", input)
+	if err != nil {
+		return err
+	}
+	if err := r.observeCommand(ctx, progress, "osmium", "tags-filter", "--progress", "--remove-tags", "-o", filtered, input, "r/route=hiking"); err != nil {
+		return err
+	}
+	ignore := func(string) {}
+	if err := r.streamOsmium(ctx, ignore, trails.ReadRelations, "cat", "-t", "relation", "-f", "osm", filtered); err != nil {
+		return err
+	}
+	locations := filepath.Join(r.stage, "geocode-hiking.idx")
+	defer os.Remove(locations)
+	progress, err = r.osmiumProgress("Exporting hiking route geometries", filtered)
+	if err != nil {
+		return err
+	}
+	return r.streamOsmium(ctx, progress, func(src io.Reader) error { return trails.ReadWays(ctx, src) },
+		"export", "--progress", "-f", "geojsonseq", "-a", "type,id", "--geometry-types=linestring",
+		"--keep-untagged", "-i", "sparse_file_array,"+locations, filtered)
+}
+
+func (r *run) streamOsmium(ctx context.Context, progress func(string), consume func(io.Reader) error, args ...string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	// The sparse array charges 16 bytes per referenced node on disk. Its size does
-	// not depend on the highest global OSM node ID.
-	cmd := builderCommand(ctx, "osmium", "export", "--progress", "-f", "geojsonseq",
-		"-a", "type,id", "-i", "sparse_file_array,"+locations, input)
+	cmd := builderCommand(ctx, "osmium", args...)
 	cmd.Dir = r.stage
 	cmd.Env = append(os.Environ(), "TMPDIR="+r.stage)
 	_, _ = fmt.Fprintln(r.log, "$", cmd.String())
@@ -105,7 +140,7 @@ func (r *run) exportGeocoding(ctx context.Context, input, locations string, prog
 	}
 	waitErr := cmd.Wait()
 	if consumeErr != nil || waitErr != nil {
-		return fmt.Errorf("osmium export: %w", errors.Join(consumeErr, waitErr))
+		return fmt.Errorf("osmium %s: %w", args[0], errors.Join(consumeErr, waitErr))
 	}
 	return nil
 }

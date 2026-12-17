@@ -49,3 +49,14 @@ func TestLoadRejectsInvalidOSMMirrors(t *testing.T) {
 		})
 	}
 }
+
+func TestGeocodeAddressesOptIn(t *testing.T) {
+	t.Setenv("MERIDIAN_GEOCODE_ADDRESSES", "")
+	if cfg, err := Load(); err != nil || cfg.GeocodeAddresses {
+		t.Fatalf("default addresses = %v (%v)", cfg.GeocodeAddresses, err)
+	}
+	t.Setenv("MERIDIAN_GEOCODE_ADDRESSES", "1")
+	if cfg, err := Load(); err != nil || !cfg.GeocodeAddresses {
+		t.Fatalf("opt-in addresses = %v (%v)", cfg.GeocodeAddresses, err)
+	}
+}
