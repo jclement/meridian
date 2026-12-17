@@ -135,7 +135,12 @@ func importOSM(ctx context.Context, db *sql.DB, src io.Reader, options BuildOpti
 				return err
 			}
 			if r.level != 0 {
-				return insertAdmin(ctx, tx, id, shape)
+				return insertArea(ctx, tx, id, shape)
+			}
+			if shape.Dimension() == 2 {
+				if err := insertArea(ctx, tx, id, shape); err != nil {
+					return err
+				}
 			}
 			_, err = tx.ExecContext(ctx, "INSERT INTO settlements(id,west,east,south,north) VALUES (?,?,?,?,?)", id, r.point.Lon, r.point.Lon, r.point.Lat, r.point.Lat)
 			return err
@@ -195,7 +200,8 @@ func readOSMFeatures(ctx context.Context, src io.Reader, visit func(osmFeature) 
 	return scanner.Err()
 }
 
-func insertAdmin(ctx context.Context, tx *sql.Tx, id int64, shape geom.Geometry) error {
+// The existing shape index also holds city, town and village polygons on new builds.
+func insertArea(ctx context.Context, tx *sql.Tx, id int64, shape geom.Geometry) error {
 	tolerance := .00015
 	if shape.Area() > 50 {
 		tolerance = .001
@@ -244,6 +250,7 @@ func indexFeatures(ctx context.Context, db *sql.DB, progress Progress) error {
 		UPDATE features AS f SET (west,north,east,south)=(r.west,r.north,r.east,r.south) FROM roads r WHERE r.id=f.id;
 		DROP TABLE roads;
 		CREATE INDEX exact_name ON features(norm_name, importance DESC);
+		CREATE INDEX place_admin_prefix ON features(norm_name, importance DESC) WHERE layer IN ('place','admin');
 	`); err != nil {
 		return err
 	}

@@ -113,14 +113,17 @@ GET {{BASE_URL}}/geocode/v1/search?q=Banff&layer=place&limit=5&key=KEY
 GET {{BASE_URL}}/geocode/v1/reverse?lat=51.176&lon=-115.57&radius_m=250&key=KEY
 ```
 
-- Search uses a prefix for the last word. Supply `lat` and `lon` together for proximity
-  ranking. Search accepts up to 160 UTF-8 bytes and 12 words. A one-character query needs
-  coordinates. The default limit is 10 and the maximum is 50.
-- Supply `bbox=minLon,minLat,maxLon,maxLat` to filter search. The endpoint accepts
-  `lang` and uses names from the index.
+- Search uses a name prefix for the last word. Supply `lat` and `lon` together for
+  proximity ranking and prefixes shorter than three characters. Without coordinates,
+  a shorter last word in a multi-word query must match a complete word. Search accepts
+  up to 160 UTF-8 bytes and 12 words. The default limit is 10 and the maximum is 50.
+- Supply `bbox=minLon,minLat,maxLon,maxLat` to filter search. A box cannot cross the
+  antimeridian (180°). Split that area into two requests. The endpoint accepts `lang`
+  and uses names from the index.
 - Reverse requires `lat` and `lon`. The default radius is 250 m and the maximum is
-  5,000 m. The default limit is 1 and the maximum is 20. An empty nearby search can fall
-  back to containing administrative areas or a nearby settlement.
+  5,000 m. The default limit is 1 and the maximum is 20. Nearby search examines a capped
+  set of points per radius step. An empty search can fall back to containing
+  administrative areas or a nearby settlement.
 - The `address` layer is accepted on every installation and returns an empty collection
   on builds that omit addresses. Operators can set `MERIDIAN_GEOCODE_ADDRESSES=1` on
   the worker and publish a new geocode generation to enable it.

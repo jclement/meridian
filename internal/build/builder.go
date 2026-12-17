@@ -206,7 +206,7 @@ func (b *Builder) sources(ctx context.Context, r *run) error {
 	}
 	r.sourceHosts = slices.Sorted(maps.Keys(hosts))
 	if r.job.Dataset == "geocode" {
-		parts = append(parts, "geocode-index-v2", strconv.FormatBool(r.config.GeocodeAddresses))
+		parts = append(parts, "geocode-index-v3", strconv.FormatBool(r.config.GeocodeAddresses))
 	}
 	if r.job.Dataset == "routing" {
 		raw, _ := json.Marshal(r.limits)

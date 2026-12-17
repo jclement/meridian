@@ -110,6 +110,24 @@ func TestProgressLogPreservesOutputAndParsesSplitLines(t *testing.T) {
 	}
 }
 
+func TestProgressLogParsesCarriageReturnWithoutNewline(t *testing.T) {
+	var log bytes.Buffer
+	var lines []string
+	writer := progressLog{log: &log, parse: func(line string) { lines = append(lines, line) }}
+	for _, piece := range []string{"\r[ 17%] ", "working\r[ 38%] working", "\r[100%] working\r"} {
+		if _, err := writer.Write([]byte(piece)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Progress arrives during the build, before the subprocess closes its output.
+	if want := []string{"[ 17%] working", "[ 38%] working", "[100%] working"}; !reflect.DeepEqual(lines, want) {
+		t.Errorf("parsed lines = %q, want %q", lines, want)
+	}
+	if want := "\r[ 17%] working\r[ 38%] working\r[100%] working\r"; log.String() != want {
+		t.Errorf("job log = %q, want %q", log.String(), want)
+	}
+}
+
 func TestParseValhallaProgress(t *testing.T) {
 	for _, c := range []struct {
 		line, unit  string

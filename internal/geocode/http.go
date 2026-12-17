@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -24,30 +25,60 @@ import (
 )
 
 type Client struct {
-	root       string
-	mu         sync.RWMutex
-	next       time.Time
-	generation string
-	active     *sql.DB
+	root   string
+	poll   sync.Mutex
+	next   time.Time // guarded by poll
+	closed bool      // guarded by poll
+	mu     sync.RWMutex
+	active *generation
+}
+
+type generation struct {
+	name string
+	db   *sql.DB
+	refs atomic.Int64
+}
+
+func (g *generation) release() {
+	if g != nil && g.refs.Add(-1) == 0 {
+		g.db.Close()
+	}
 }
 
 func New(root string) *Client { return &Client{root: filepath.Join(root, "geocode")} }
 
 func (c *Client) Close() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.active != nil {
-		c.active.Close()
-		c.active = nil
-	}
-	c.generation = ""
+	c.poll.Lock()
+	defer c.poll.Unlock()
+	c.closed = true
+	c.replace(nil)
 }
 
 func (c *Client) Loaded() string {
 	c.refresh()
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.generation
+	if c.active == nil {
+		return ""
+	}
+	return c.active.name
+}
+
+func (c *Client) acquire() *generation {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.active != nil {
+		c.active.refs.Add(1)
+	}
+	return c.active
+}
+
+func (c *Client) replace(next *generation) {
+	c.mu.Lock()
+	previous := c.active
+	c.active = next
+	c.mu.Unlock()
+	previous.release()
 }
 
 func validateDB(ctx context.Context, db *sql.DB) error {
@@ -63,28 +94,27 @@ func validateDB(ctx context.Context, db *sql.DB) error {
 }
 
 func (c *Client) refresh() {
-	c.mu.RLock()
-	due := time.Now().After(c.next)
-	c.mu.RUnlock()
-	if !due {
+	// A concurrent check or open can finish while requests use the current handle.
+	if !c.poll.TryLock() {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if time.Now().Before(c.next) {
+	defer c.poll.Unlock()
+	if c.closed || time.Now().Before(c.next) {
 		return
 	}
 	c.next = time.Now().Add(10 * time.Second)
 	target, err := os.Readlink(filepath.Join(c.root, "current"))
 	if os.IsNotExist(err) {
-		if c.active != nil {
-			c.active.Close()
-			c.active = nil
-		}
-		c.generation = ""
+		c.replace(nil)
 		return
 	}
-	if err != nil || target != filepath.Base(target) || target == "." || target == ".." || target == c.generation {
+	if err != nil || target != filepath.Base(target) || target == "." || target == ".." {
+		return
+	}
+	c.mu.RLock()
+	unchanged := c.active != nil && c.active.name == target
+	c.mu.RUnlock()
+	if unchanged {
 		return
 	}
 	db, err := openDB(filepath.Join(c.root, target, Filename), true)
@@ -100,10 +130,9 @@ func (c *Client) refresh() {
 		slog.Warn("opening geocode generation", "generation", target, "error", err)
 		return
 	}
-	if c.active != nil {
-		c.active.Close()
-	}
-	c.active, c.generation = db, target
+	next := &generation{name: target, db: db}
+	next.refs.Store(1) // The active pointer holds one reference until the swap.
+	c.replace(next)
 }
 
 // Register mounts Photon-shaped search and reverse under the supplied prefix.
@@ -133,17 +162,16 @@ func (c *Client) handle(isReverse bool) http.HandlerFunc {
 			query = func(ctx context.Context, db *sql.DB) ([]Feature, error) { return search(ctx, db, options) }
 		}
 		c.refresh()
-		c.mu.RLock()
-		if c.active == nil {
-			c.mu.RUnlock()
+		active := c.acquire()
+		if active == nil {
 			w.Header().Set("Retry-After", "10")
 			httpx.Error(w, 503, "no_data", "Geocoding data is loading.")
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
 		defer cancel()
-		result, err := query(ctx, c.active)
-		c.mu.RUnlock()
+		result, err := query(ctx, active.db)
+		active.release()
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.Warn("querying geocode generation", "error", err)
@@ -176,8 +204,12 @@ func parseSearch(values url.Values) (searchOptions, error) {
 		}
 		out.near = &point
 	}
-	if out.single && out.near == nil {
-		return out, errors.New("a one-character query requires lat and lon")
+	out.prefix = original[len(original)-1]
+	if out.near == nil && utf8.RuneCountInString(out.prefix) < 3 {
+		if len(original) == 1 {
+			return out, errors.New("a prefix needs at least three characters, or lat and lon")
+		}
+		out.wholeLast = true
 	}
 	if values.Has("bbox") {
 		parts := strings.Split(values.Get("bbox"), ",")
@@ -191,7 +223,6 @@ func parseSearch(values url.Values) (searchOptions, error) {
 		}
 		out.box = &bounds{west.Lon, west.Lat, east.Lon, east.Lat}
 	}
-	out.prefix = original[len(original)-1]
 	out.layers, out.limit, err = parseLayersAndLimit(values, 10, 50)
 	return out, err
 }

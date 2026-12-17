@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,7 +34,7 @@ func fixture(t *testing.T, file string, city string) {
 	t.Helper()
 	content := object(1, "relation", `"name":"Canada","boundary":"administrative","admin_level":"2","ISO3166-1:alpha2":"CA"`, square) +
 		object(2, "relation", `"name":"Alberta","boundary":"administrative","admin_level":"4"`, square) +
-		object(3, "relation", `"name":"`+city+`","boundary":"administrative","admin_level":"8"`, citySquare) +
+		object(3, "relation", `"name":"`+city+`","boundary":"administrative","admin_level":"6"`, citySquare) +
 		object(4, "node", `"name":"`+city+`","place":"town","population":"12000"`, point(-115, 51)) +
 		object(5, "node", `"name":"`+city+`","shop":"gift"`, point(-115.01, 51.002)) +
 		object(6, "node", `"name":"`+city+`side","place":"city","population":"150000"`, point(-115.45, 51.02)) +
@@ -41,10 +42,17 @@ func fixture(t *testing.T, file string, city string) {
 		object(8, "node", `"name":"Café du Mont","amenity":"cafe"`, point(-115.45, 51.02)) +
 		object(9, "way", `"name":"Main St","highway":"residential"`, `{"type":"LineString","coordinates":[[-115.02,51.01],[-115.03,51.01]]}`) +
 		object(10, "way", `"name":"Main Street","highway":"residential"`, `{"type":"LineString","coordinates":[[-115.03,51.01],[-115.04,51.01]]}`)
+	buildFixture(t, file, content, true)
+}
+
+func buildFixture(t *testing.T, file, content string, addresses bool) {
+	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(file), 0750); err != nil {
 		t.Fatal(err)
 	}
-	err := Build(t.Context(), file, BuildOptions{Addresses: true}, func(consume func(io.Reader) error) error { return consume(strings.NewReader(content)) }, func(string, int64, int64) {})
+	err := Build(t.Context(), file, BuildOptions{Addresses: addresses}, func(consume func(io.Reader) error) error {
+		return consume(strings.NewReader(content))
+	}, func(string, int64, int64) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,20 +155,13 @@ func TestGeocodeHTTPAndGenerationSwitch(t *testing.T) {
 	if body := get("search?q=Banff", 503); !strings.Contains(body, `"no_data"`) {
 		t.Fatal(body)
 	}
-	for _, path := range []string{"search?q=b", "search?q=Banff&lat=51", "search?q=Banff&limit=51", "search?q=Banff&layer=any", "search?q=Banff&bbox=1,2,0,4", "reverse?lat=NaN&lon=1", "reverse?lat=51&lon=1&radius_m=5001", "reverse?lat=51&lon=1&limit=21"} {
+	for _, path := range []string{"search?q=b", "search?q=ba", "search?q=Banff&lat=51", "search?q=Banff&limit=51", "search?q=Banff&layer=any", "search?q=Banff&bbox=1,2,0,4", "reverse?lat=NaN&lon=1", "reverse?lat=51&lon=1&radius_m=5001", "reverse?lat=51&lon=1&limit=21"} {
 		get(path, 400)
 	}
 	publish := func(generation, city string) {
 		t.Helper()
 		fixture(t, filepath.Join(root, "geocode", generation, Filename), city)
-		swap := filepath.Join(root, "geocode", "next")
-		if err := os.Symlink(generation, swap); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(swap, filepath.Join(root, "geocode", "current")); err != nil {
-			t.Fatal(err)
-		}
-		client.next = time.Time{}
+		publishGeneration(t, client, generation)
 	}
 	publish("first", "Banff")
 	body := get("search?q=Banff&layer=place&layer=poi,address&lang=fr", 200)
@@ -177,6 +178,12 @@ func TestGeocodeHTTPAndGenerationSwitch(t *testing.T) {
 	if body := get("search?q=B&lat=51&lon=-115", 200); !strings.Contains(body, `"name":"Banff"`) {
 		t.Fatalf("spatial type-ahead results = %s", body)
 	}
+	if body := get("search?q=Ba&lat=51&lon=-115", 200); !strings.Contains(body, `"name":"Banff"`) {
+		t.Fatalf("spatial two-character type-ahead results = %s", body)
+	}
+	if body := get("search?q=Main+St&layer=street", 200); !strings.Contains(body, `"name":"Main St"`) {
+		t.Fatalf("complete short last term results = %s", body)
+	}
 	publish("second", "Canmore")
 	body = get("search?q="+url.QueryEscape("Banff"), 200)
 	if body != "{\"type\":\"FeatureCollection\",\"features\":[]}\n" || client.Loaded() != "second" {
@@ -184,6 +191,80 @@ func TestGeocodeHTTPAndGenerationSwitch(t *testing.T) {
 	}
 	if body := get("search?q=Canmore", 200); !strings.Contains(body, `"name":"Canmore"`) {
 		t.Fatal(body)
+	}
+}
+
+func publishGeneration(t *testing.T, client *Client, name string) {
+	t.Helper()
+	swap := filepath.Join(client.root, "next")
+	if err := os.Symlink(name, swap); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(swap, filepath.Join(client.root, "current")); err != nil {
+		t.Fatal(err)
+	}
+	client.poll.Lock()
+	client.next = time.Time{}
+	client.poll.Unlock()
+}
+
+func TestGeocodeConcurrentGenerationSwitch(t *testing.T) {
+	client := New(t.TempDir())
+	defer client.Close()
+	fixture(t, filepath.Join(client.root, "first", Filename), "Baseford")
+	fixture(t, filepath.Join(client.root, "second", Filename), "Baseton")
+	publishGeneration(t, client, "first")
+	if client.Loaded() != "first" {
+		t.Fatal("first generation did not load")
+	}
+	old := client.acquire()
+	// Keep a request's lease alive across the switch, including between SQL statements.
+	t.Cleanup(func() {
+		if old != nil {
+			old.release()
+		}
+	})
+	if err := old.db.PingContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	client.Register(mux, "", func(handler http.HandlerFunc) http.HandlerFunc { return handler })
+	var requests sync.WaitGroup
+	started := make(chan struct{}, 6)
+	for range cap(started) {
+		requests.Go(func() {
+			started <- struct{}{}
+			for range 20 {
+				res := httptest.NewRecorder()
+				mux.ServeHTTP(res, httptest.NewRequest("GET", "/geocode/v1/search?q=base&layer=place", nil))
+				var got Collection
+				err := json.Unmarshal(res.Body.Bytes(), &got)
+				if res.Code != 200 || err != nil || len(got.Features) != 2 ||
+					got.Features[0].Properties.Name != got.Features[1].Properties.Name+"side" {
+					t.Errorf("mixed or unavailable generation: HTTP %d %s", res.Code, res.Body.String())
+					return
+				}
+			}
+		})
+	}
+	for range cap(started) {
+		<-started
+	}
+	publishGeneration(t, client, "second")
+	client.refresh()
+	requests.Wait()
+	if client.Loaded() != "second" {
+		t.Fatal("second generation did not load")
+	}
+	var name string
+	if err := old.db.QueryRowContext(t.Context(), "SELECT name FROM features WHERE osm_id=4").Scan(&name); err != nil || name != "Baseford" {
+		t.Fatalf("old generation lease returned %q, %v", name, err)
+	}
+	oldDB := old.db
+	old.release()
+	old = nil
+	if err := oldDB.PingContext(t.Context()); err == nil || err.Error() != "sql: database is closed" {
+		t.Fatalf("retired database close: %v", err)
 	}
 }
 
@@ -257,6 +338,59 @@ func TestSlimGeocodeSources(t *testing.T) {
 			slices.Contains(filters, "nwr/name") || !slices.Contains(filters, "r/route=hiking") ||
 			slices.Contains(filters, "w/highway") {
 			t.Fatalf("unexpected filter with addresses=%t: %v", enabled, filters)
+		}
+	}
+}
+
+func TestCanadianMunicipalityAndContainingSettlement(t *testing.T) {
+	district := `{"type":"Polygon","coordinates":[[[-115.09,50.94],[-114.96,50.94],[-114.96,51.07],[-115.09,51.07],[-115.09,50.94]]]}`
+	settlement := `{"type":"Polygon","coordinates":[[[-115.08,50.97],[-115.04,50.97],[-115.04,51.02],[-115.08,51.02],[-115.08,50.97]]]}`
+	content := object(1, "relation", `"name":"Alberta","boundary":"administrative","admin_level":"4","ISO3166-2":"CA-AB"`, square) +
+		object(2, "relation", `"name":"Edmonton","boundary":"administrative","admin_level":"6"`, citySquare) +
+		object(3, "relation", `"name":"Central Core","boundary":"administrative","admin_level":"8"`, district) +
+		object(4, "node", `"name":"Edmonton","place":"city"`, point(-115, 51)) +
+		object(5, "node", `"name":"Central Library","amenity":"library"`, point(-115.01, 51)) +
+		object(6, "way", `"name":"West Village","place":"village"`, settlement) +
+		object(7, "node", `"name":"West Library","amenity":"library"`, point(-115.05, 51)) +
+		object(8, "node", `"name":"Near Town","place":"town"`, point(-115.049, 51))
+	file := filepath.Join(t.TempDir(), Filename)
+	buildFixture(t, file, content, false)
+	db, err := openDB(file, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, tc := range []struct {
+		id                int64
+		kind, city, label string
+	}{
+		{2, "city", "", "Edmonton, Alberta, Canada"},
+		{3, "district", "Edmonton", "Central Core, Edmonton, Alberta, Canada"},
+		{4, "city", "Edmonton", "Edmonton, Alberta, Canada"},
+		{5, "library", "Edmonton", "Central Library, Edmonton, Alberta, Canada"},
+		{7, "library", "West Village", "West Library, West Village, Alberta, Canada"},
+	} {
+		var kind, city, label, code string
+		err := db.QueryRowContext(t.Context(), "SELECT kind,city,label,countrycode FROM features WHERE osm_id=?", tc.id).
+			Scan(&kind, &city, &label, &code)
+		if err != nil || kind != tc.kind || city != tc.city || label != tc.label || code != "CA" {
+			t.Errorf("OSM id %d: got %q, %q, %q, %q, %v, want %q, %q, %q, CA",
+				tc.id, kind, city, label, code, err, tc.kind, tc.city, tc.label)
+		}
+	}
+	if got, err := reverse(t.Context(), db, reverseOptions{point: geo.Point{Lon: -115.06, Lat: 51}, radius: 10, limit: 1}); err != nil ||
+		len(got) != 1 || got[0].Properties.Label != "West Village, Alberta, Canada" {
+		t.Errorf("containing settlement reverse = %+v, %v", got, err)
+	}
+}
+
+func TestAdminKindsByCountry(t *testing.T) {
+	for _, tc := range []struct {
+		level      int
+		code, want string
+	}{{6, "US", "county"}, {8, "US", "city"}, {6, "CA", "city"}, {8, "CA", "district"}} {
+		if got := adminKind(tc.level, "", tc.code, ""); got != tc.want {
+			t.Errorf("adminKind(%s, %d) = %s, want %s", tc.code, tc.level, got, tc.want)
 		}
 	}
 }

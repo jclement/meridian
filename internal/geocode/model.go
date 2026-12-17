@@ -146,14 +146,26 @@ func osmRecord(props map[string]json.RawMessage, address, addressesEnabled bool)
 		return record{}
 	case r.Name != "" && get("boundary") == "administrative" && r.OSMType != "N":
 		level, _ := strconv.Atoi(get("admin_level"))
-		kind := map[int]string{2: "country", 4: "state", 6: "county", 8: "city"}[level]
-		if kind != "" {
-			r.level, r.Layer, r.Type, r.OSMKey, r.OSMValue, r.importance = level, "admin", kind, "boundary", "administrative", 74-level
-			if level == 2 {
-				r.CountryCode = strings.ToUpper(get("ISO3166-1:alpha2"))
-				if len(r.CountryCode) != 2 {
-					r.CountryCode = ""
-				}
+		switch level {
+		case 2, 4, 6, 8:
+			r.level, r.Layer, r.OSMKey, r.OSMValue, r.importance = level, "admin", "boundary", "administrative", 74-level
+			switch {
+			case isSettlement(get("place")) || isSettlement(get("border_type")):
+				r.Type = "city"
+			case slices.Contains([]string{"county", "regional_district", "municipal_district"}, get("border_type")):
+				r.Type = "county"
+			case level == 6 && (strings.HasSuffix(r.Name, " County") ||
+				strings.HasPrefix(r.Name, "County of ") || strings.HasPrefix(r.Name, "Municipal District of ")):
+				r.Type = "county"
+			case get("place") == "suburb" || get("place") == "neighbourhood":
+				r.Type = "district"
+			}
+			code := get("ISO3166-1:alpha2")
+			if level == 4 {
+				code, _, _ = strings.Cut(get("ISO3166-2"), "-")
+			}
+			if len(code) == 2 {
+				r.CountryCode = strings.ToUpper(code)
 			}
 		}
 	case r.Name != "" && placeRanks[get("place")] > 0:
@@ -188,6 +200,12 @@ func populateNamesAndImportance(r *record, get func(string) string) {
 		}
 	}
 	r.aliases = strings.Join(names[1:], " ")
+	if r.Layer == "address" {
+		address := normal(r.HouseNumber + " " + r.Street)
+		if address != names[0] {
+			r.aliases = strings.TrimSpace(r.aliases + " " + address)
+		}
+	}
 	if population, _ := strconv.ParseInt(strings.ReplaceAll(get("population"), ",", ""), 10, 64); population > 0 {
 		r.importance += int(4 * math.Log10(float64(population)))
 	}

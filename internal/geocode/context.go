@@ -9,6 +9,8 @@ import (
 
 	"github.com/jclement/meridian/internal/geo"
 	"github.com/peterstace/simplefeatures/geom"
+	"golang.org/x/text/language"
+	"golang.org/x/text/language/display"
 )
 
 const settlementRadius = 40000
@@ -47,11 +49,11 @@ type queryer interface {
 }
 
 type area struct {
-	id                int64
-	level             int
-	name, countryCode string
-	shape             geom.Geometry
-	prepared          *geom.PreparedGeometry
+	id                      int64
+	level                   int
+	name, kind, countryCode string
+	shape                   geom.Geometry
+	prepared                *geom.PreparedGeometry
 }
 
 func (a *area) contains(point geom.Geometry) bool {
@@ -77,56 +79,131 @@ type nearbyContext struct {
 
 type localContext struct {
 	City, County, State, Country, Code string
-	cityArea, settlement, fallback     int64
+	cityArea, placeArea, settlement    int64
+	territory, fallback                int64
 }
 
-func (c nearbyContext) resolve(point geo.Point, level int, findSettlement bool) localContext {
+func adminKind(level int, hint, country, state string) string {
+	// Canada uses both single- and two-tier municipal systems. Level 8
+	// areas inside Alberta cities, for instance, are city districts.
+	twoTier := country == "CA" && (state == "British Columbia" || state == "Ontario" ||
+		state == "Québec" || state == "Quebec")
+	switch level {
+	case 2:
+		return "country"
+	case 4:
+		return "state"
+	case 6:
+		if hint == "city" || country == "CA" && !twoTier && hint != "county" {
+			return "city"
+		}
+		return "county"
+	case 8:
+		if hint == "district" || country == "CA" && !twoTier && hint != "city" {
+			return "district"
+		}
+		return "city"
+	default:
+		return hint
+	}
+}
+
+func (c nearbyContext) resolve(point geo.Point, level int, countryCode string, findSettlement bool) localContext {
 	var result localContext
+	var level6, level8, province *area
 	position := geom.NewPointXY(point.Lon, point.Lat).AsGeometry()
 	for _, a := range c.areas {
-		if level != 0 && a.level >= level {
+		if level != 0 && (a.level == 0 || a.level >= level) {
 			continue
 		}
 		if !c.covering[a.id] && !a.contains(position) {
 			continue
 		}
 		switch a.level {
+		case 0:
+			if result.placeArea == 0 {
+				result.City, result.placeArea, result.settlement = a.name, a.id, a.id
+			}
 		case 8:
-			if result.City == "" {
-				result.City, result.cityArea = a.name, a.id
+			if level8 == nil {
+				level8 = a
 			}
 		case 6:
-			if result.County == "" {
-				result.County = a.name
+			if level6 == nil {
+				level6 = a
 			}
 		case 4:
-			if result.State == "" {
-				result.State = a.name
+			if province == nil {
+				province = a
+				result.State, result.territory = a.name, a.id
 			}
 		case 2:
 			if result.Country == "" {
 				result.Country, result.Code = a.name, a.countryCode
+				if result.territory == 0 {
+					result.territory = a.id
+				}
 			}
-		}
-		if result.fallback == 0 {
-			result.fallback = a.id
 		}
 	}
-	if level == 0 && (result.City == "" || findSettlement) {
-		best := float64(settlementRadius)
-		var nearest settlement
-		for _, item := range c.settlements {
-			distance := geo.Distance(point, item.point)
-			if distance < best || distance == best && item.id < nearest.id {
-				best, nearest = distance, item
-			}
+	if result.Code == "" && province != nil {
+		result.Code = province.countryCode
+	}
+	if result.Code == "" {
+		result.Code = countryCode
+	}
+	if result.Country == "" && level != 2 && result.Code != "" {
+		// Regional extracts may omit the national boundary but retain a subdivision ISO code.
+		if region, err := language.ParseRegion(result.Code); err == nil && region.IsCountry() {
+			result.Country = display.English.Regions().Name(region)
 		}
+	}
+
+	var city *area
+	if level6 != nil {
+		if adminKind(6, level6.kind, result.Code, result.State) == "city" {
+			city = level6
+		} else {
+			result.County = level6.name
+		}
+	}
+	if level8 != nil && adminKind(8, level8.kind, result.Code, result.State) == "city" &&
+		(city == nil || result.Code != "CA") {
+		city = level8
+	}
+	if city != nil {
+		result.cityArea = city.id
+		if result.City == "" {
+			result.City = city.name
+		}
+	}
+	result.fallback = result.cityArea
+	if result.fallback == 0 && level6 != nil {
+		result.fallback = level6.id
+	}
+	if result.fallback == 0 {
+		result.fallback = result.territory
+	}
+	if level == 0 && result.settlement == 0 && (result.City == "" || findSettlement) {
+		nearest := closestSettlement(point, c.settlements)
 		result.settlement = nearest.id
 		if result.City == "" {
 			result.City = nearest.name
 		}
 	}
 	return result
+}
+
+func closestSettlement(point geo.Point, candidates []settlement) settlement {
+	best := float64(settlementRadius)
+	var nearest settlement
+	for _, item := range candidates {
+		distance := geo.Distance(point, item.point)
+		if distance < best || distance == best && (nearest.id == 0 || item.id < nearest.id) {
+			best, nearest = distance, item
+		}
+	}
+	return nearest
 }
 
 type contextCache struct {
@@ -181,7 +258,7 @@ func (c *contextCache) lookup(ctx context.Context, db queryer, point geo.Point, 
 
 func (c *contextCache) query(ctx context.Context, db queryer, box bounds) (nearbyContext, error) {
 	var result nearbyContext
-	rows, err := db.QueryContext(ctx, `SELECT f.id,f.admin_level,f.name,f.countrycode
+	rows, err := db.QueryContext(ctx, `SELECT f.id,f.admin_level,f.name,f.kind,f.countrycode
 	 FROM (SELECT id FROM admin_bounds WHERE `+overlap+`) b CROSS JOIN admin_shapes s ON s.id=b.id
 	 CROSS JOIN features f ON f.id=b.id ORDER BY f.admin_level DESC,s.area,f.id`, box.overlapArgs()...)
 	if err != nil {
@@ -191,7 +268,7 @@ func (c *contextCache) query(ctx context.Context, db queryer, box bounds) (nearb
 	var uncached []*area
 	for rows.Next() {
 		var item area
-		if err := rows.Scan(&item.id, &item.level, &item.name, &item.countryCode); err != nil {
+		if err := rows.Scan(&item.id, &item.level, &item.name, &item.kind, &item.countryCode); err != nil {
 			return result, err
 		}
 		if found := c.shapes[item.id]; found != nil {
@@ -271,7 +348,7 @@ func buildContext(ctx context.Context, db *sql.DB, progress Progress) error {
 		return err
 	}
 	defer tx.Rollback()
-	update, err := tx.PrepareContext(ctx, `UPDATE features SET city=?,county=?,state=?,country=?,countrycode=?,label=?,settlement=? WHERE id=?`)
+	update, err := tx.PrepareContext(ctx, `UPDATE features SET city=?,county=?,state=?,country=?,countrycode=?,label=?,settlement=?,kind=? WHERE id=?`)
 	if err != nil {
 		return err
 	}
@@ -291,7 +368,8 @@ func buildContext(ctx context.Context, db *sql.DB, progress Progress) error {
 			if err != nil {
 				return err
 			}
-			local := nearby.resolve(r.point, r.level, r.Layer == "street")
+			local := nearby.resolve(r.point, r.level, r.CountryCode, r.Layer == "street")
+			kind := adminKind(r.level, r.Type, local.Code, local.State)
 			label := displayLabel(r, local)
 			if r.CountryCode != "" {
 				local.Code = r.CountryCode
@@ -304,7 +382,7 @@ func buildContext(ctx context.Context, db *sql.DB, progress Progress) error {
 					group = -1_000_000_000 - int64((r.point.Lat+90)*4)*1441 - int64((r.point.Lon+180)*4)
 				}
 			}
-			if _, err := update.ExecContext(ctx, local.City, local.County, local.State, local.Country, local.Code, label, group, r.id); err != nil {
+			if _, err := update.ExecContext(ctx, local.City, local.County, local.State, local.Country, local.Code, label, group, kind, r.id); err != nil {
 				return err
 			}
 			after = r.id
@@ -316,7 +394,7 @@ func buildContext(ctx context.Context, db *sql.DB, progress Progress) error {
 }
 
 func contextBatch(ctx context.Context, db queryer, after int64) ([]record, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id,layer,name,lat,lon,admin_level,house,street,countrycode
+	rows, err := db.QueryContext(ctx, `SELECT id,layer,name,lat,lon,admin_level,house,street,countrycode,kind
  FROM features WHERE id>? ORDER BY id LIMIT 1024`, after)
 	if err != nil {
 		return nil, err
@@ -325,7 +403,7 @@ func contextBatch(ctx context.Context, db queryer, after int64) ([]record, error
 	var batch []record
 	for rows.Next() {
 		var r record
-		if err := rows.Scan(&r.id, &r.Layer, &r.Name, &r.point.Lat, &r.point.Lon, &r.level, &r.HouseNumber, &r.Street, &r.CountryCode); err != nil {
+		if err := rows.Scan(&r.id, &r.Layer, &r.Name, &r.point.Lat, &r.point.Lon, &r.level, &r.HouseNumber, &r.Street, &r.CountryCode, &r.Type); err != nil {
 			return nil, err
 		}
 		batch = append(batch, r)

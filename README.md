@@ -52,8 +52,9 @@ cache immediately. Already-cached URL-keyed tiles can remain available for their
 ## Sizing
 
 For North America, plan for 8–16 vCPUs, 32 GiB RAM, and a 500 GB NVMe volume. Dataset storage
-is estimated at 83–125 GB with geocoding and 255–310 GB during a refresh, plus geocode
-build scratch. These are planning estimates. The [design](DESIGN.md#measured-monaco-smoke-build)
+is estimated at 83–125 GB with geocoding and 255–310 GB during a refresh. Budget about
+81 GB of free space for geocode build scratch with a 20 GB source extract.
+These are planning estimates. The [design](DESIGN.md#measured-monaco-smoke-build)
 records measured results for
 Monaco, Delaware and Alberta. The default worker limit is 22 GiB and the
 Planetiler heap is 16 GiB.
