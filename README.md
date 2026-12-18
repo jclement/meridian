@@ -113,10 +113,12 @@ from the Compose directory. The worker processes one job at a time.
 ```sh
 docker compose exec worker meridian admin build elevation
 docker compose exec worker meridian admin jobs --limit 10
+docker compose exec worker meridian admin cancel JOB_ID
 docker compose exec worker meridian admin datasets
 ```
 
-`admin build` prints the queued job ID. The default refresh order is `elevation`, `basemap`,
+`admin build` prints the queued job ID. `admin cancel` cancels a queued job or requests
+that the worker stop a running job before publication. The default refresh order is `elevation`, `basemap`,
 `routing`, then `geocode`. The optional
 `--action rollback` queues a switch to the previous generation. `jobs` and `datasets`
 also accept `--json`. The text reports show dates and ETAs in UTC.

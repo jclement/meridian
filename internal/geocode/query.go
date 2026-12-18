@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/jclement/meridian/internal/geo"
+	"github.com/peterstace/simplefeatures/geom"
 )
 
 type searchOptions struct {
@@ -299,13 +300,18 @@ func reverseFallback(ctx context.Context, db *sql.DB, options reverseOptions) (r
 	if !admin && !places {
 		return record{}, nil
 	}
-	var cache contextCache
 	p := options.point
-	local, err := cache.query(ctx, db, bounds{p.Lon, p.Lat, p.Lon, p.Lat})
+	areas, err := queryAreas(ctx, db, bounds{p.Lon, p.Lat, p.Lon, p.Lat})
 	if err != nil {
 		return record{}, err
 	}
-	resolved := local.resolve(p, 0, "", false)
+	resolved, err := (nearbyContext{areas: areas}).resolve(p, 0, "", false, func(id int64, point geom.Geometry) (bool, error) {
+		shape, _, err := loadAreaGeometry(ctx, db, id)
+		return err == nil && geom.Intersects(shape, point), err
+	})
+	if err != nil {
+		return record{}, err
+	}
 	var id int64
 	if places {
 		id = resolved.placeArea

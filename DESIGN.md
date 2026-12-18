@@ -148,7 +148,8 @@ at a time (builds are RAM-hungry). A job that is `running` when the worker start
 failed on startup. Elevation skips the OSM merge step. A rollback has only the publish step.
 
 The local operator CLI uses the shared SQLite queue and catalog. `admin build DATASET`
-uses the same transition as the console, `admin jobs` reads progress and ETA, and
+uses the same transition as the console, `admin jobs` reads progress and ETA,
+`admin cancel JOB_ID` requests cancellation before publication, and
 `admin datasets` lists current and previous generations. A retained job is requeued
 under its original ID by `admin retry-publish JOB_ID`. The console passes the same
 operation to the existing session- and origin-protected dataset build POST.
@@ -220,6 +221,15 @@ cities are level 6 and their districts are level 8. A subdivision's ISO 3166-2 t
 supplies the country when the national boundary is missing from an extract.
 [OSM Canada admin levels](https://wiki.openstreetmap.org/wiki/Canada_admin_level),
 [OSM subdivision codes](https://wiki.openstreetmap.org/wiki/Key%3AISO3166-2).
+
+Context assignment keeps feature ID order and one SQLite writer. It caches
+quarter-degree cell membership and nearby settlements separately from the
+changing administrative tags. Two least-recently-used caches have estimated
+budgets of 256 MiB for cell data and 768 MiB for prepared shapes. Cells retain
+shape IDs and containment results, so a cell cannot keep an evicted geometry
+alive. The shape weights include headroom for spatial indexes allocated by
+the geometry library. Shapes over 512 KiB of WKB use prepared point checks
+directly. This avoids full polygon topology calculations along complex boundaries.
 
 Named motorway through tertiary roads, residential and unclassified roads,
 living streets and pedestrian streets collapse by normalized name and nearest settlement,
@@ -443,7 +453,7 @@ For **North America** with the decisions above (vector tiles, SQLite geocoder, 9
 | Basemap PMTiles z0–14 | ~20–30 GB | ~16 GB heap | ~1 h |
 | Valhalla graph | ~25–35 GB | 16–32 GB | 3–6 h |
 | Elevation (HGT + terrain PMTiles z0–11) | ~20–40 GB | 4–8 GB | 1–2 h |
-| Geocoder (one live generation) | ~2.5 GB from Alberta | Alberta peak 2.17 GiB Osmium, 328 MiB worker | ~86 min at measured two-CPU throughput |
+| Geocoder (one live generation) | ~2.5 GB from Alberta | Alberta peak 2.17 GiB Osmium, 328 MiB worker | Full build unmeasured |
 | **Live total** | **~83–125 GB** | | |
 | During a refresh (old + new + scratch) | **~255–310 GB peak**, plus the geocode reserve below | | |
 | Geocode build scratch reserve (20 GB PBF) | ~81 GB free | | |
@@ -549,7 +559,8 @@ and addresses off published a **43,683,840-byte** index in **91 seconds**.
 The database contains 117,623 features. The place/admin prefix index accounts for
 90,112 bytes. Peak RSS was 328 MiB for the worker and 2.17 GiB for its largest
 Osmium child. Linear extrapolation to a 20 GB North America extract gives about
-2.5 GB per generation and 86 minutes of build time at the measured throughput.
+2.5 GB per generation. Full build time depends on extract topology and feature
+count as well as source size.
 
 Three HTTP runs on the shared workstation each sent 300 requests per mode after
 warmup. All measured requests returned HTTP 200. The table shows the median of
@@ -564,6 +575,43 @@ the three run p95s and their observed range.
 The first result for `q=calg` was the Calgary place. Edmonton's place and
 administrative results both read `Edmonton, Alberta, Canada`. The 5 km downtown
 Calgary reverse probe had a median run p95 of 8.42 ms over 50 requests per run.
+
+### Geocoder context scaling
+
+The baseline CPU profile on 100,826 spatially scattered rows spent about 92%
+of the application samples inside the row loop's cell lookup, chiefly on
+prepared polygon predicates and rebuilding their spatial indexes.
+
+Context-only runs on the same input databases used a local ARM Mac with
+`GOMAXPROCS=14`. The million-row fixture scattered feature IDs across 33,640
+quarter-degree cells. It included two synthetic country-sized polygons with
+20,001 vertices each, 24 province-sized polygons with 3,001 vertices each, and
+400 municipalities. The offline Alberta test used the cached PBF without
+hiking relations or addresses.
+
+| Context input | Rows | Before rows/s | After rows/s | Peak RSS before / after |
+|---|---:|---:|---:|---:|
+| Scattered IDs with synthetic boundaries | 1,000,826 | 10,015 | 115,845 | 332 / 308 MiB |
+| Alberta | 303,729 | 47,019 | 133,906 | 219 / 223 MiB |
+
+Comparing the fields in ID order gave identical city, county, state, country,
+country code, label, settlement, and kind on both inputs. The rebuilt Alberta
+index returned Calgary first for `q=calg` and labelled Edmonton's place and
+admin results `Edmonton, Alberta, Canada`.
+
+A boundary stress test used 75,826 rows and about 1.6 million vertices in the
+country and province polygons. The baseline ran for 4 minutes 16 seconds without
+reaching the 16,384-row reporting checkpoint. Sampling showed a full topology
+calculation during cell coverage. With large shapes using prepared point tests,
+context completed in 4.73 seconds (16,044 rows/s) at 933 MiB peak RSS.
+
+The new million-row run took 8.64 seconds. At the measured rates, 22.4 million
+rows project to 3 minutes 14 seconds on the million-row fixture and about
+23 minutes at the boundary stress rate. Both projections cover context only.
+The context loop and SQLite writer are serial with 14 threads available, so
+the projections use local throughput directly. The production extract may
+have different geometry complexity and cache hit rates. Total production
+build time and peak worker RSS still need a production measurement.
 
 ## 11. Project layout (suggested)
 

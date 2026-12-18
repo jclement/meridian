@@ -45,7 +45,7 @@ func adminCommand() *cobra.Command {
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), token)
 		return err
 	})
-	admin.AddCommand(create, queueBuildCommand(), listJobsCommand(), listDatasetsCommand(), retryPublishCommand())
+	admin.AddCommand(create, queueBuildCommand(), listJobsCommand(), cancelJobCommand(), listDatasetsCommand(), retryPublishCommand())
 	return admin
 }
 
@@ -73,6 +73,22 @@ func retryPublishCommand() *cobra.Command {
 		job, err := (jobs.Store{DB: database}).RetryPublish(cmd.Context(), id, "")
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("job %d does not exist", id)
+		}
+		return printJobID(cmd, job, err)
+	})
+	return command
+}
+
+func cancelJobCommand() *cobra.Command {
+	command := &cobra.Command{Use: "cancel <job-id>", Short: "Cancel a queued job or request cancellation of a running job", Args: cobra.ExactArgs(1)}
+	command.RunE = withDatabase(false, func(cmd *cobra.Command, _ config.Config, database *sql.DB) error {
+		id, err := strconv.ParseInt(cmd.Flags().Args()[0], 10, 64)
+		if err != nil || id <= 0 {
+			return fmt.Errorf("provide a positive job ID")
+		}
+		job, err := (jobs.Store{DB: database}).Cancel(cmd.Context(), id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("job %d is unavailable for cancellation", id)
 		}
 		return printJobID(cmd, job, err)
 	})

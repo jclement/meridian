@@ -96,6 +96,47 @@ func TestAdminDatasets(t *testing.T) {
 	}
 }
 
+func TestAdminCancel(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("MERIDIAN_DATA_DIR", dir)
+	database, err := db.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	store := jobs.Store{DB: database}
+	for _, dataset := range []string{"geocode", "elevation"} {
+		if _, err := store.Queue(t.Context(), dataset, "build"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.Claim(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"0", "invalid", "42"} {
+		if _, err := runOperator(t, "cancel", id); err == nil {
+			t.Errorf("cancel accepted job ID %q", id)
+		}
+	}
+	for _, id := range []string{"1", "2"} {
+		if out, err := runOperator(t, "cancel", id); err != nil || out != id+"\n" {
+			t.Fatalf("cancel %s = %q, %v", id, out, err)
+		}
+	}
+	for _, want := range []struct {
+		id    int64
+		state string
+	}{{1, "running"}, {2, "cancelled"}} {
+		job, err := store.Get(t.Context(), want.id)
+		if err != nil || job.State != want.state || !job.CancelRequested {
+			t.Errorf("job %d after cancellation = %+v, %v", want.id, job, err)
+		}
+	}
+	if _, err := runOperator(t, "cancel", "2"); err == nil {
+		t.Error("cancel accepted a finished job")
+	}
+}
+
 func TestAdminRetryPublish(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("MERIDIAN_DATA_DIR", dir)
