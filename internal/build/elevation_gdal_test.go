@@ -25,12 +25,16 @@ func TestGDALElevationMatchesSerial(t *testing.T) {
 	temp := t.TempDir()
 	ctx := t.Context()
 	var cells []demCell
-	// Four real GeoTIFF rasters cross both axes of the z5 patch grid.
+	// Four GeoTIFFs with two native grids cross both axes of the z5 patch grid.
 	for lat := -1; lat <= 0; lat++ {
+		width := "32"
+		if lat < 0 {
+			width = "48"
+		}
 		for lon := -1; lon <= 0; lon++ {
 			path := filepath.Join(temp, hgtName(lat, lon)+".tif")
 			height := fixtureHeight(lat, lon)
-			c := builderCommand(ctx, "gdal_create", "-of", "GTiff", "-outsize", "32", "32", "-ot", "Int16",
+			c := builderCommand(ctx, "gdal_create", "-of", "GTiff", "-outsize", width, "32", "-ot", "Int16",
 				"-a_srs", "EPSG:4326", "-a_nodata", "-32768", "-burn", strconv.Itoa(height),
 				"-a_ullr", strconv.Itoa(lon), strconv.Itoa(lat+1), strconv.Itoa(lon+1), strconv.Itoa(lat), path)
 			if log, err := c.CombinedOutput(); err != nil {
@@ -53,16 +57,16 @@ func TestGDALElevationMatchesSerial(t *testing.T) {
 		if err != nil || len(render.patches) != 4 {
 			t.Fatalf("fixture needs four patches, got %d: %v", len(render.patches), err)
 		}
-		vrt, err := render.demMosaic(ctx)
-		if err != nil {
-			t.Fatalf("building VRT: %v\n%s", err, &log)
+		mosaics, err := render.demMosaic(ctx)
+		if err != nil || len(mosaics) != 2 {
+			t.Fatalf("building two native VRTs: got %d, %v\n%s", len(mosaics), err, &log)
 		}
 		output := filepath.Join(stage, "elevation")
-		if err := render.convertHGT(ctx, vrt, output); err != nil {
+		if err := render.convertHGT(ctx, mosaics, output); err != nil {
 			t.Fatalf("converting HGT: %v\n%s", err, &log)
 		}
 		mbtiles, pmtiles := filepath.Join(stage, "terrain.mbtiles"), filepath.Join(output, "terrain.pmtiles")
-		if err := render.packTerrain(ctx, vrt, mbtiles); err != nil {
+		if err := render.packTerrain(ctx, mosaics, mbtiles); err != nil {
 			t.Fatalf("packing terrain: %v\n%s", err, &log)
 		}
 		if err := render.command(ctx, "pmtiles", "convert", mbtiles, pmtiles); err != nil {
@@ -136,34 +140,41 @@ func TestGDALTerrainGridAndSeams(t *testing.T) {
 	// sample tiles are inside coverage and away from all source edges.
 	coverage := geo.Rectangle([4]float64{-.20, .10, .20, .42}).AsGeometry()
 	render := &run{stage: stage, log: &log, coverage: coverage, terrainWorkers: 1}
-	source := filepath.Join(stage, "source.tif")
+	sources := []string{filepath.Join(stage, "coarse.tif"), filepath.Join(stage, "fine.tif")}
 	if err := render.gdal(ctx, "python3", "-c", `
 from osgeo import gdal, osr
 import numpy as np
 import sys
 
-n = 1200
-source = gdal.GetDriverByName('GTiff').Create(sys.argv[1], n, n, 1, gdal.GDT_Float32)
 srs = osr.SpatialReference()
 srs.ImportFromEPSG(4326)
-source.SetProjection(srs.ExportToWkt())
-source.SetGeoTransform([-.5, 1/n, 0, .75, 0, -1/n])
-lon = -.5 + (np.arange(n)[None, :] + .5)/n
-lat = .75 - (np.arange(n)[:, None] + .5)/n
-band = source.GetRasterBand(1)
-band.SetNoDataValue(-32768)
-band.WriteArray(1250 + 140*np.sin(lon*12)*np.cos(lat*27) + 25*np.sin((lon+lat)*41))
-source.FlushCache()
-`, source); err != nil {
+for n, north, path in zip((800, 1200), (.75, .25), sys.argv[1:]):
+    source = gdal.GetDriverByName('GTiff').Create(path, n, 600, 1, gdal.GDT_Float32)
+    source.SetProjection(srs.ExportToWkt())
+    source.SetGeoTransform([-.5, 1/n, 0, north, 0, -1/1200])
+    lon = -.5 + (np.arange(n)[None, :] + .5)/n
+    lat = north - (np.arange(600)[:, None] + .5)/1200
+    band = source.GetRasterBand(1)
+    band.SetNoDataValue(-32768)
+    band.WriteArray(1250 + 140*np.sin(lon*12)*np.cos(lat*27) + 25*np.sin((lon+lat)*41))
+    source.FlushCache()
+`, sources[0], sources[1]); err != nil {
 		t.Fatalf("creating hilly DEM: %v\n%s", err, &log)
 	}
 	var err error
+	for _, source := range sources {
+		render.dem = append(render.dem, demCell{path: source})
+	}
+	mosaics, err := render.demMosaic(ctx)
+	if err != nil || len(mosaics) != 2 {
+		t.Fatalf("building two native VRTs: got %d, %v\n%s", len(mosaics), err, &log)
+	}
 	render.patches, err = render.planTerrainPatches(ctx)
 	if err != nil || len(render.patches) != 2 {
 		t.Fatalf("fixture needs two patches, got %d: %v", len(render.patches), err)
 	}
 	mbtiles := filepath.Join(stage, "terrain.mbtiles")
-	if err := render.packTerrain(ctx, source, mbtiles); err != nil {
+	if err := render.packTerrain(ctx, mosaics, mbtiles); err != nil {
 		t.Fatalf("rendering fixture: %v\n%s", err, &log)
 	}
 	db, err := sql.Open("sqlite", mbtiles)
@@ -172,16 +183,17 @@ source.FlushCache()
 	}
 	defer db.Close()
 
-	// Warp both tile windows at once as a reference without an internal seam.
+	// Warp the native rasters directly across both windows, bypassing the VRTs.
 	const westX, y = 1023, 1022
 	x0 := westX*terrainTileSpan - mercatorEdge
 	y0 := mercatorEdge - y*terrainTileSpan
+	joinRow := int((y0 - 6378137*math.Asinh(math.Tan(.25*math.Pi/180))) / terrainResolution)
 	cutline := filepath.Join(stage, "reference-cutline.geojson")
 	if err := writeCutline(cutline, coverage); err != nil {
 		t.Fatal(err)
 	}
 	meters, rgb := filepath.Join(stage, "reference-meters.tif"), filepath.Join(stage, "reference-rgb.tif")
-	if err := render.clipDEM(ctx, source, meters, cutline,
+	if err := render.clipDEM(ctx, sources, meters, cutline,
 		[4]float64{x0, y0 - terrainTileSpan, x0 + 2*terrainTileSpan, y0}); err != nil {
 		t.Fatalf("warping seam reference: %v\n%s", err, &log)
 	}
@@ -232,18 +244,38 @@ source.FlushCache()
 			}
 		}
 		for _, px := range []int{0, 117, 256, terrainTileSize - 1} {
-			for _, py := range []int{71, 256, 449} {
+			for _, py := range []int{71, 256, 449, joinRow - 1, joinRow, joinRow + 1} {
 				lon := (x0 + (float64(i*terrainTileSize+px)+.5)*terrainResolution) / mercatorEdge * 180
 				lat := math.Atan(math.Sinh((y0-(float64(py)+.5)*terrainResolution)/6378137)) * 180 / math.Pi
 				expected := 1250 + 140*math.Sin(lon*12)*math.Cos(lat*27) + 25*math.Sin((lon+lat)*41)
 				height := float64(terrainPixel(tile, px, py))*.1 - 10000
 				// One metre covers the spline's smoothing on this smooth DEM,
-				// as well as the 0.1 m Terrain-RGB quantization.
+				// as well as the half-metre Terrain-RGB quantization.
 				if math.Abs(height-expected) > 1 {
 					t.Errorf("tile %d pixel %d,%d = %.2f m, want %.2f m", x, px, py, height, expected)
 				}
 			}
 		}
+	}
+	cell := demCell{DEMCell: geofabrik.DEMCell{Lat: 0, Lon: -1}}
+	directSources := demMosaics{
+		{Path: sources[0], South: .25, North: .75},
+		{Path: sources[1], South: -.25, North: .25},
+	}
+	hgtFiles := make([][]byte, 0, 2)
+	for i, inputs := range []demMosaics{mosaics, directSources} {
+		output := filepath.Join(stage, fmt.Sprintf("hgt-%d", i))
+		if err := render.hgtCell(ctx, cell, inputs, output); err != nil {
+			t.Fatalf("rendering native HGT: %v\n%s", err, &log)
+		}
+		body, err := os.ReadFile(filepath.Join(output, "hgt", "N00", "N00W001.hgt.gz"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		hgtFiles = append(hgtFiles, body)
+	}
+	if !bytes.Equal(hgtFiles[0], hgtFiles[1]) {
+		t.Fatal("HGT from the native VRTs differs from HGT warped directly from the source rasters")
 	}
 }
 

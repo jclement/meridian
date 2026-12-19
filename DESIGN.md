@@ -202,12 +202,19 @@ The worker converts HGT cells, renders terrain patches and merges independent ov
 tiles in bounded pools. `MERIDIAN_WORKER_THREADS` is the maximum for each pool. The memory
 budget reserves 512 MiB per HGT worker, 1.5 GiB per terrain worker, and 1 GiB for the
 worker process and other overhead. Each GDAL process gets a 128 MiB block cache. The
-terrain pool runs one tiler process per patch. From the shared VRT each patch warps
-Float32 metres with cubic spline interpolation to the EPSG:3857 grid for 512-pixel
+terrain pool runs one tiler process per patch. Copernicus cells have different
+longitude spacing by latitude. The worker builds shared VRTs for aligned native
+grids to keep each source cell's original samples. Each patch warps Float32
+metres with cubic spline interpolation to the EPSG:3857 grid for 512-pixel
 z11 tiles (38.21851414258813 m per pixel). The output bounds snap outward to whole
 tiles within the patch. The cutline follows the coverage boundary so the interpolation
 kernel has source samples across patch edges. Warp coordinates use the exact
-transform on each side of those edges. Terrain-RGB encoding follows the warp, and
+transform on each side of those edges. Where the kernel crosses a change in native
+longitude spacing, the worker evaluates each participating row on its own grid
+before combining the rows. Skadi HGT uses the same native sources and join handling
+with bilinear interpolation. Point and profile responses retain their existing
+format and units, with heights derived from the corrected HGT samples.
+Terrain heights are rounded to half a metre before Terrain-RGB encoding, and
 the z11 tiler reads the encoded raster at its native resolution and tile alignment.
 The tiler still builds z0–10 overviews with nearest-neighbor RGB sampling.
 The disk preflight reserves 6 GiB per active terrain patch. The worker discards
@@ -652,6 +659,50 @@ in the sampled z10 overviews too. Faint vertical bands on the Banff hillshade
 also appeared in the unencoded warp from the shared VRT. A direct warp of the
 original COG lacked those bands. At that location the VRT maps the COG's 800
 source columns to about 873 columns before the terrain warp.
+
+### Native-grid Banff follow-up
+
+The cached patch contains 72 cells with 800 longitude samples and 24 cells
+with 1,200. The old average-resolution VRT resized the Banff COG from 800 to
+about 873 columns. Reading the VRT window revealed 72 identical adjacent
+columns. The aligned VRT has 800 columns and matches the source pixels exactly.
+With independent warps, the median height step across the 50°N native-grid join
+was 27.04 m in tile `11/358/694`. Sampling across the join reduced it to
+6.31 m, consistent with nearby rows in the same tile.
+
+On a Bow Valley crop near 51.173°N, 115.48°W, half-metre and one-metre
+quantization both reduced the WebP payload. For pixels with slope below 5%,
+the hillshade RMS error from the unquantized render was 0.27, 0.63 and
+1.07 grayscale levels for 0.1, 0.5 and 1 m steps respectively. The half-metre
+crop showed no visible terracing and used 3,528 bytes, down from 5,150.
+On `11/366/683` the trial used 147,638 bytes, down from 194,346 for 0.1 m.
+
+Six local Skadi HGT cells averaged 13.15 MB before and 13.35 MB after.
+Among samples with data, 70.3% of heights changed and the 95th percentile of
+absolute changes was 13 m. The interior of `N51W116` matches a direct warp
+from its native COG. The two tested HGT cells that meet at 50°N agree on the
+shared row. Half-metre quantization applies to terrain tiles. HGT continues to
+store integer metres for Valhalla's point and profile lookups.
+
+| Same local Banff patch | Original renderer | Web Mercator warp (`c966867`) | Native grids, 0.5 m |
+|---|---:|---:|---:|
+| Raster render | 15 min 37 s | 20 min 48 s | 18 min 56 s |
+| Packed tiles | 5,469 | 5,466 | 5,466 |
+| Packed WebP bytes | 310,326,360 | 857,777,238 | 626,598,374 |
+| Mean packed bytes per tile | 56,743 | 156,930 | 114,636 |
+
+The new render time sums the measured 157 s warp, 5.8 s batched join, and
+973 s encoding and tiling. The batched join produced identical pixels to the
+row-by-row join used for the full patch run. The six original z10 and z11
+comparison tiles again had 0% identical adjacent rows and columns. The native-grid
+vertical bands disappeared from their hillshades. The additional seam tile
+`11/358/694` had 0% repeated rows and 1.76% repeated columns.
+
+Using the patch's roughly 77 square degrees to weight the mean HGT file
+sizes against its packed terrain bytes gives a projected 42.5 GB per generation
+from a 34 GB original generation, or about 85 GB for two refreshed generations.
+This extrapolates the Banff mix of HGT and terrain bytes. Coverage and
+compression across the full production extent can change that ratio.
 
 ## 11. Project layout (suggested)
 

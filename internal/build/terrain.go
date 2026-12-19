@@ -26,7 +26,7 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
-func (r *run) packTerrain(ctx context.Context, vrt, destination string) error {
+func (r *run) packTerrain(ctx context.Context, mosaics demMosaics, destination string) error {
 	db, err := sql.Open("sqlite", destination)
 	if err != nil {
 		return err
@@ -49,7 +49,7 @@ func (r *run) packTerrain(ctx context.Context, vrt, destination string) error {
 			return err
 		}
 	}
-	if err := r.renderTerrainPatches(ctx, tx, vrt); err != nil {
+	if err := r.renderTerrainPatches(ctx, tx, mosaics); err != nil {
 		return err
 	}
 	if err := r.mergeOverviews(ctx, tx); err != nil {
@@ -236,7 +236,7 @@ func encodeOpaqueTerrain(img image.Image) ([]byte, error) {
 	return encoded.Bytes(), nil
 }
 
-func (r *run) validateElevation(ctx context.Context, vrt, output string) error {
+func (r *run) validateElevation(ctx context.Context, mosaics demMosaics, output string) error {
 	terrain, err := tiles.Open(filepath.Join(output, "terrain.pmtiles"))
 	if err != nil {
 		return err
@@ -247,12 +247,8 @@ func (r *run) validateElevation(ctx context.Context, vrt, output string) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			expected, err := r.capture(ctx, "gdallocationinfo", "-valonly", "-wgs84", vrt, decimal(point.Lon), decimal(point.Lat))
-			if err != nil {
-				continue
-			}
-			height, err := strconv.ParseFloat(strings.TrimSpace(string(expected)), 64)
-			if err != nil || height < -450 || height > 9000 {
+			height, ok := r.demHeight(ctx, mosaics, point)
+			if !ok {
 				continue
 			}
 			skadi, err := sampleHGT(output, point)
@@ -267,6 +263,21 @@ func (r *run) validateElevation(ctx context.Context, vrt, output string) error {
 		}
 	}
 	return fmt.Errorf("elevation validation found no consistent source, HGT and terrain sample inside coverage")
+}
+
+func (r *run) demHeight(ctx context.Context, mosaics demMosaics, point geo.Point) (float64, bool) {
+	sources := mosaics.sources(point.Lat, point.Lat)
+	for i := len(sources) - 1; i >= 0; i-- {
+		expected, err := r.capture(ctx, "gdallocationinfo", "-valonly", "-wgs84", sources[i], decimal(point.Lon), decimal(point.Lat))
+		if err != nil {
+			continue
+		}
+		height, err := strconv.ParseFloat(strings.TrimSpace(string(expected)), 64)
+		if err == nil && height >= -450 && height <= 9000 {
+			return height, true
+		}
+	}
+	return 0, false
 }
 
 func sampleHGT(output string, point geo.Point) (float64, error) {

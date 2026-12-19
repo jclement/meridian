@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 
 	"github.com/jclement/meridian/internal/geo"
 	"github.com/jclement/meridian/internal/geofabrik"
@@ -28,49 +27,36 @@ func (r *run) elevation(ctx context.Context) (string, error) {
 		return "", err
 	}
 	r.progress.Start("Preparing the elevation mosaic", "", 0, 0)
-	vrt, err := r.demMosaic(ctx)
+	mosaics, err := r.demMosaic(ctx)
 	if err != nil {
 		return "", err
 	}
-	if err := r.convertHGT(ctx, vrt, output); err != nil {
+	if err := r.convertHGT(ctx, mosaics, output); err != nil {
 		return "", err
 	}
-	if err := r.terrain(ctx, vrt, output); err != nil {
+	if err := r.terrain(ctx, mosaics, output); err != nil {
 		return "", err
 	}
 	if err := r.progress.Step("validate", "Validating the elevation output"); err != nil {
 		return "", err
 	}
-	return output, r.validateElevation(ctx, vrt, output)
+	return output, r.validateElevation(ctx, mosaics, output)
 }
 
-func (r *run) demMosaic(ctx context.Context) (string, error) {
-	file := filepath.Join(r.stage, "dem-files.txt")
-	lines := make([]string, 0, len(r.dem))
-	for _, cell := range r.dem {
-		lines = append(lines, cell.path)
-	}
-	if err := os.WriteFile(file, []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
-		return "", err
-	}
-	vrt := filepath.Join(r.stage, "copernicus.vrt")
-	return vrt, r.gdal(ctx, "gdalbuildvrt", "-input_file_list", file, "-vrtnodata", "-32768", vrt)
-}
-
-func (r *run) convertHGT(ctx context.Context, vrt, output string) error {
+func (r *run) convertHGT(ctx context.Context, mosaics demMosaics, output string) error {
 	workers := min(r.hgtWorkers, len(r.dem))
 	_, _ = fmt.Fprintf(r.log, "Converting %d catalog DEM cells to HGT with %d workers, %d MiB GDAL cache per process\n", len(r.dem), workers, gdalCacheMiB)
 	report := r.rasterProgress("Converting elevation cells to HGT", "cells", len(r.dem))
 	return parallelRaster(ctx, len(r.dem), workers, func(ctx context.Context, index int) error {
 		cell := r.dem[index]
-		if err := r.hgtCell(ctx, cell, vrt, output); err != nil {
+		if err := r.hgtCell(ctx, cell, mosaics, output); err != nil {
 			return fmt.Errorf("converting elevation cell %s: %w", hgtName(cell.Lat, cell.Lon), err)
 		}
 		return nil
 	}, report)
 }
 
-func (r *run) hgtCell(ctx context.Context, cell demCell, vrt, output string) error {
+func (r *run) hgtCell(ctx context.Context, cell demCell, mosaics demMosaics, output string) error {
 	base := hgtName(cell.Lat, cell.Lon)
 	scratch, err := os.MkdirTemp(r.stage, "hgt-cell-")
 	if err != nil {
@@ -80,10 +66,17 @@ func (r *run) hgtCell(ctx context.Context, cell demCell, vrt, output string) err
 	tiff := filepath.Join(scratch, "hgt-warp.tif")
 	raw := filepath.Join(scratch, base+".hgt")
 	pad := .5 / 3600
-	bounds := []string{decimal(float64(cell.Lon) - pad), decimal(float64(cell.Lat) - pad), decimal(float64(cell.Lon+1) + pad), decimal(float64(cell.Lat+1) + pad)}
+	south, north := float64(cell.Lat)-pad, float64(cell.Lat+1)+pad
+	bounds := []string{decimal(float64(cell.Lon) - pad), decimal(south), decimal(float64(cell.Lon+1) + pad), decimal(north)}
 	args := append([]string{"-overwrite", "-t_srs", "EPSG:4326", "-ot", "Int16", "-r", "bilinear", "-dstnodata", "-32768", "-te"}, bounds...)
-	args = append(args, "-ts", "3601", "3601", vrt, tiff)
+	args = append(args, "-ts", "3601", "3601")
+	sources := mosaics.sources(south, north)
+	args = append(args, sources...)
+	args = append(args, tiff)
 	if err := r.gdal(ctx, "gdalwarp", args...); err != nil {
+		return err
+	}
+	if err := r.joinNativeDEM(ctx, tiff, "", "bilinear", sources); err != nil {
 		return err
 	}
 	if err := r.gdal(ctx, "gdal_translate", "--config", "GDAL_PAM_ENABLED", "NO", "-of", "SRTMHGT", tiff, raw); err != nil {

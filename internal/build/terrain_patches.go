@@ -29,9 +29,9 @@ type terrainPatch struct {
 	shape geom.Geometry
 }
 
-func (r *run) terrain(ctx context.Context, vrt, output string) error {
+func (r *run) terrain(ctx context.Context, mosaics demMosaics, output string) error {
 	mbtiles := filepath.Join(r.stage, "terrain.mbtiles")
-	if err := r.packTerrain(ctx, vrt, mbtiles); err != nil {
+	if err := r.packTerrain(ctx, mosaics, mbtiles); err != nil {
 		return err
 	}
 	r.progress.Start("Packing terrain as PMTiles", "", 0, 0)
@@ -74,7 +74,7 @@ func (r *run) planTerrainPatches(ctx context.Context) ([]terrainPatch, error) {
 	return patches, nil
 }
 
-func (r *run) renderTerrainPatches(ctx context.Context, tx *sql.Tx, vrt string) error {
+func (r *run) renderTerrainPatches(ctx context.Context, tx *sql.Tx, mosaics demMosaics) error {
 	// Mask only at the actual coverage boundary. A patch boundary must not
 	// mask source pixels needed by the cubic kernel on either side.
 	cutline := filepath.Join(r.stage, "terrain-coverage.geojson")
@@ -88,14 +88,20 @@ func (r *run) renderTerrainPatches(ctx context.Context, tx *sql.Tx, vrt string) 
 	report := r.rasterProgress("Rendering terrain patches", "patches", len(r.patches))
 	return parallelRaster(ctx, len(r.patches), workers, func(ctx context.Context, index int) error {
 		patch := r.patches[index]
-		if err := r.renderTerrainPatch(ctx, tx, vrt, cutline, patch); err != nil {
+		if err := r.renderTerrainPatch(ctx, tx, mosaics, cutline, patch); err != nil {
 			return fmt.Errorf("rendering terrain patch %d/%d: %w", patch.x, patch.y, err)
 		}
 		return nil
 	}, report)
 }
 
-func (r *run) renderTerrainPatch(ctx context.Context, tx *sql.Tx, vrt, cutline string, patch terrainPatch) error {
+func (r *run) renderTerrainPatch(ctx context.Context, tx *sql.Tx, mosaics demMosaics, cutline string, patch terrainPatch) error {
+	bounds := terrainBounds(patch)
+	latitude := func(y float64) float64 { return math.Atan(math.Sinh(y/6378137)) * 180 / math.Pi }
+	sources := mosaics.sources(latitude(bounds[1]), latitude(bounds[3]))
+	if len(sources) == 0 {
+		return nil
+	}
 	dir, err := os.MkdirTemp(r.stage, "terrain-patch-")
 	if err != nil {
 		return err
@@ -104,7 +110,7 @@ func (r *run) renderTerrainPatch(ctx context.Context, tx *sql.Tx, vrt, cutline s
 	clipped := filepath.Join(dir, "meters.tif")
 	rgb := filepath.Join(dir, "terrain-rgb.tif")
 	xyz := filepath.Join(dir, "xyz")
-	if err := r.clipDEM(ctx, vrt, clipped, cutline, terrainBounds(patch)); err != nil {
+	if err := r.clipDEM(ctx, sources, clipped, cutline, bounds); err != nil {
 		return err
 	}
 	if err := r.terrainRGB(ctx, clipped, rgb); err != nil {
@@ -158,17 +164,23 @@ func writeCutline(path string, shape geom.Geometry) error {
 	return os.WriteFile(path, body, 0640)
 }
 
-func (r *run) clipDEM(ctx context.Context, vrt, target, cutline string, b [4]float64) error {
+func (r *run) clipDEM(ctx context.Context, sources []string, target, cutline string, b [4]float64) error {
 	resolution := strconv.FormatFloat(terrainResolution, 'f', -1, 64)
-	return r.gdal(ctx, "gdalwarp", "-overwrite", "-t_srs", "EPSG:3857", "-te", decimal(b[0]), decimal(b[1]), decimal(b[2]), decimal(b[3]),
+	args := []string{"-overwrite", "-t_srs", "EPSG:3857", "-te", decimal(b[0]), decimal(b[1]), decimal(b[2]), decimal(b[3]),
 		"-tr", resolution, resolution, "-et", "0", "-ot", "Float32", "-r", "cubicspline", "-dstnodata", "-32768",
 		"-cutline", cutline, "-dstalpha", "-co", "TILED=YES", "-co", "BLOCKXSIZE=512", "-co", "BLOCKYSIZE=512",
 		"-co", "COMPRESS=DEFLATE", "-co", "PREDICTOR=3",
-		"-co", "BIGTIFF=IF_SAFER", vrt, target)
+		"-co", "BIGTIFF=IF_SAFER"}
+	args = append(args, sources...)
+	if err := r.gdal(ctx, "gdalwarp", append(args, target)...); err != nil {
+		return err
+	}
+	return r.joinNativeDEM(ctx, target, cutline, "cubicspline", sources)
 }
 
 func (r *run) terrainRGB(ctx context.Context, input, output string) error {
-	encoded := "floor(clip((where(A==-32768,0,A)+10000)*10,0,16777215)+0.5)"
+	// Half-metre samples still use standard Terrain-RGB 0.1 m units.
+	encoded := "5*floor(clip((where(A==-32768,0,A)+10000)*2,0,3355443)+0.5)"
 	return r.gdal(ctx, "gdal_calc.py", "-A", input, "-B", input, "--B_band=2", "--type=Byte", "--hideNoData", "--NoDataValue=none",
 		"--co=TILED=YES", "--co=BLOCKXSIZE=512", "--co=BLOCKYSIZE=512", "--co=PHOTOMETRIC=RGB", "--co=ALPHA=YES",
 		"--co=COMPRESS=DEFLATE", "--co=BIGTIFF=IF_SAFER", "--calc=floor("+encoded+"/65536)",
