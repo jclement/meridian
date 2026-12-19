@@ -202,7 +202,17 @@ The worker converts HGT cells, renders terrain patches and merges independent ov
 tiles in bounded pools. `MERIDIAN_WORKER_THREADS` is the maximum for each pool. The memory
 budget reserves 512 MiB per HGT worker, 1.5 GiB per terrain worker, and 1 GiB for the
 worker process and other overhead. Each GDAL process gets a 128 MiB block cache. The
-terrain pool runs one tiler process per patch. SQLite stages overview contributions in
+terrain pool runs one tiler process per patch. From the shared VRT each patch warps
+Float32 metres with cubic spline interpolation to the EPSG:3857 grid for 512-pixel
+z11 tiles (38.21851414258813 m per pixel). The output bounds snap outward to whole
+tiles within the patch. The cutline follows the coverage boundary so the interpolation
+kernel has source samples across patch edges. Warp coordinates use the exact
+transform on each side of those edges. Terrain-RGB encoding follows the warp, and
+the z11 tiler reads the encoded raster at its native resolution and tile alignment.
+The tiler still builds z0–10 overviews with nearest-neighbor RGB sampling.
+The disk preflight reserves 6 GiB per active terrain patch. The worker discards
+the metres raster after encoding to keep peak scratch use down.
+SQLite stages overview contributions in
 scratch so they can be composited in the original patch order before filling transparent
 pixels with the encoding for sea level.
 
@@ -284,8 +294,10 @@ with edge-served responses outside the gateway's view. The public snapshot conta
 dimensions, credentials, job logs, build errors, or local filesystem paths.
 
 ### Tiles (group `tiles`)
-- `GET /tiles/{tileset}.json` — TileJSON 3.0.0. `tiles` URLs carry the caller's `key` query
-  param through, so a client only needs the TileJSON URL (or style URL) with a key.
+- `GET /tiles/{tileset}.json` — TileJSON 3.0.0. `tiles` URLs include the live generation
+  as `v` for cache invalidation and carry the caller's `key` through. Bundled styles
+  resolve their tile URLs through TileJSON. The tile handler always serves the current
+  generation and uses `v` only as part of the caller's URL.
 - `GET /tiles/{tileset}/{z}/{x}/{y}.{ext}` — `basemap` → `.mvt` (also accept `.pbf`),
   gzip-encoded as stored, `Content-Type: application/vnd.mapbox-vector-tile`;
   `terrain` → `.webp` or `.png` as built. 204 for an empty tile intersecting coverage, 404 outside. New builds attach a generation-specific
@@ -613,6 +625,34 @@ the projections use local throughput directly. The production extract may
 have different geometry complexity and cache hit rates. Total production
 build time and peak worker RSS still need a production measurement.
 
+### Measured Banff terrain patch
+
+Both renderers used the same 96 Copernicus DEM cells covering the z5 patch
+`5/5/10` on one local GDAL 3.11.3 tiler. Render time covers warp, encoding and
+XYZ tile creation. Packed WebP bytes include the usual opacity fill and the
+single patch's overviews.
+
+| Measure | Before | After |
+|---|---:|---:|
+| Patch render | 15 min 37 s | 20 min 48 s |
+| Packed tiles | 5,469 | 5,466 |
+| Packed WebP bytes | 310,326,360 | 857,777,238 |
+| Mean packed bytes per tile | 56,743 | 156,930 |
+
+| XYZ tile | Identical adjacent rows, before → after | Identical adjacent columns, before → after |
+|---|---:|---:|
+| 11/366/683, 11/367/683, 11/365/682 | 74.17% → 0% | 66.73% → 0% |
+| 10/183/341, 10/183/342 | 48.34% → 0% | 33.27% → 0% |
+| 10/182/341 | 48.34% → 0% | 33.46% → 0% |
+
+Each sampled z11 tile matched its encoded raster window pixel for pixel. The
+GDAL fixture also matched a continuous warp across two patches and held the
+smooth-terrain height probes within 1 m. The repeated-pixel steps disappeared
+in the sampled z10 overviews too. Faint vertical bands on the Banff hillshade
+also appeared in the unencoded warp from the shared VRT. A direct warp of the
+original COG lacked those bands. At that location the VRT maps the COG's 800
+source columns to about 873 columns before the terrain warp.
+
 ## 11. Project layout (suggested)
 
 ```
@@ -683,8 +723,9 @@ docker/                Dockerfile (serve), Dockerfile.worker
   hourly usage defaults to 90. Each flush commits both together and retries failed batches.
 - Valhalla requires 3601 samples per HGT side. Jeff approved interpolating GLO-90 to that
   grid and compressing HGT with gzip. Terrain and HGT share one elevation generation
-  pointer so a publish or rollback exposes matching outputs. Terrain uses lossless WebP,
-  512 px cells and nearest-neighbor resampling after Terrain-RGB encoding.
+  pointer so a publish or rollback exposes matching outputs. Terrain uses 512 px
+  lossless WebP with cubic spline interpolation in metres before Terrain-RGB
+  encoding, followed by nearest-neighbor overviews.
 - A local filesystem worker lock prevents concurrent builders and makes crash recovery
   safe. Validated artifacts are registered before the current symlink flips. Startup
   reconciles the catalog against the symlink if a previous worker stopped mid-publish.

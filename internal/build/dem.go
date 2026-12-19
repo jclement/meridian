@@ -19,7 +19,7 @@ const (
 	maxDEMSize              = 32 << 20
 	demOutputPerCell        = 16 << 20
 	hgtScratchPerWorker     = 64 << 20
-	terrainScratchPerWorker = 2 << 30
+	terrainScratchPerWorker = 6 << 30
 	overviewScratchPerPatch = 24 << 20
 )
 
@@ -64,7 +64,7 @@ func (r *run) demSources(ctx context.Context) error {
 	if err := os.MkdirAll(dir, 0750); err != nil {
 		return err
 	}
-	parts := []string{"copernicus-glo90-terrain-webp-512-hgt3601-v3", r.coverage.AsText()}
+	parts := []string{"copernicus-glo90-terrain-webp-512-hgt3601-v4", r.coverage.AsText()}
 	done := int64(cached)
 	r.progress.Start("Downloading elevation tiles", "cells", done, int64(len(cells)))
 	for _, cell := range cells {

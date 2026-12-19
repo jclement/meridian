@@ -6,8 +6,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/jclement/meridian/internal/geo"
 	"github.com/peterstace/simplefeatures/geom"
@@ -15,6 +17,12 @@ import (
 
 // Align patch edges with XYZ to avoid having two pieces own the same detailed tile.
 const terrainPatchZoom = 5
+
+const (
+	mercatorEdge      = math.Pi * 6378137
+	terrainTileSpan   = (2 * mercatorEdge) / (1 << terrainMaxZoom)
+	terrainResolution = terrainTileSpan / terrainTileSize
+)
 
 type terrainPatch struct {
 	x, y  uint32
@@ -67,45 +75,72 @@ func (r *run) planTerrainPatches(ctx context.Context) ([]terrainPatch, error) {
 }
 
 func (r *run) renderTerrainPatches(ctx context.Context, tx *sql.Tx, vrt string) error {
+	// Mask only at the actual coverage boundary. A patch boundary must not
+	// mask source pixels needed by the cubic kernel on either side.
+	cutline := filepath.Join(r.stage, "terrain-coverage.geojson")
+	if err := writeCutline(cutline, r.coverage); err != nil {
+		return err
+	}
+	defer os.Remove(cutline)
 	workers := min(r.terrainWorkers, len(r.patches))
 	_, _ = fmt.Fprintf(r.log, "Rendering %d terrain patches with %d workers, %d MiB GDAL cache per process (one tiler process per patch)\n",
 		len(r.patches), workers, gdalCacheMiB)
 	report := r.rasterProgress("Rendering terrain patches", "patches", len(r.patches))
 	return parallelRaster(ctx, len(r.patches), workers, func(ctx context.Context, index int) error {
 		patch := r.patches[index]
-		if err := r.renderTerrainPatch(ctx, tx, vrt, patch); err != nil {
+		if err := r.renderTerrainPatch(ctx, tx, vrt, cutline, patch); err != nil {
 			return fmt.Errorf("rendering terrain patch %d/%d: %w", patch.x, patch.y, err)
 		}
 		return nil
 	}, report)
 }
 
-func (r *run) renderTerrainPatch(ctx context.Context, tx *sql.Tx, vrt string, patch terrainPatch) error {
+func (r *run) renderTerrainPatch(ctx context.Context, tx *sql.Tx, vrt, cutline string, patch terrainPatch) error {
 	dir, err := os.MkdirTemp(r.stage, "terrain-patch-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	cutline := filepath.Join(dir, "coverage.geojson")
 	clipped := filepath.Join(dir, "meters.tif")
 	rgb := filepath.Join(dir, "terrain-rgb.tif")
 	xyz := filepath.Join(dir, "xyz")
-	if err := writeCutline(cutline, patch.shape); err != nil {
-		return err
-	}
-	if err := r.clipDEM(ctx, vrt, clipped, cutline, geo.Box(patch.shape.Envelope())); err != nil {
+	if err := r.clipDEM(ctx, vrt, clipped, cutline, terrainBounds(patch)); err != nil {
 		return err
 	}
 	if err := r.terrainRGB(ctx, clipped, rgb); err != nil {
 		return err
 	}
-	// Lossless encoding and nearest-neighbor tiling preserve carries between RGB channels.
-	if err := r.gdal(ctx, "gdal2tiles.py", "--profile=mercator", "--xyz", "--zoom=0-11", "--tilesize=512",
+	if err := os.Remove(clipped); err != nil {
+		return err
+	}
+	// The z11 grid is already aligned with the tiler. Keep nearest-neighbor
+	// overviews to preserve carries between RGB channels.
+	if err := r.gdal(ctx, "gdal2tiles.py", "--profile=mercator", "--xyz", "--zoom=0-"+strconv.Itoa(terrainMaxZoom), "--tilesize="+strconv.Itoa(terrainTileSize),
 		"--webviewer=none", "--resampling=near", "--tiledriver=WEBP", "--webp-lossless", "--exclude",
 		"--processes=1", rgb, xyz); err != nil {
 		return err
 	}
 	return insertPatch(ctx, tx, xyz, patch)
+}
+
+func terrainBounds(patch terrainPatch) [4]float64 {
+	const tilesPerPatch = 1 << (terrainMaxZoom - terrainPatchZoom)
+	const tilesAtMaxZoom = 1 << terrainMaxZoom
+	box := geo.Box(patch.shape.Envelope())
+	x := func(lon float64) float64 { return (lon + 180) / 360 * tilesAtMaxZoom }
+	y := func(lat float64) float64 {
+		return (1 - math.Asinh(math.Tan(lat*math.Pi/180))/math.Pi) / 2 * tilesAtMaxZoom
+	}
+	left := max(float64(patch.x*tilesPerPatch), math.Floor(x(box[0])))
+	right := min(float64((patch.x+1)*tilesPerPatch), math.Ceil(x(box[2])))
+	top := max(float64(patch.y*tilesPerPatch), math.Floor(y(box[3])))
+	bottom := min(float64((patch.y+1)*tilesPerPatch), math.Ceil(y(box[1])))
+	return [4]float64{
+		left*terrainTileSpan - mercatorEdge,
+		mercatorEdge - bottom*terrainTileSpan,
+		right*terrainTileSpan - mercatorEdge,
+		mercatorEdge - top*terrainTileSpan,
+	}
 }
 
 func writeCutline(path string, shape geom.Geometry) error {
@@ -124,19 +159,18 @@ func writeCutline(path string, shape geom.Geometry) error {
 }
 
 func (r *run) clipDEM(ctx context.Context, vrt, target, cutline string, b [4]float64) error {
-	return r.gdal(ctx, "gdalwarp", "-overwrite", "-t_srs", "EPSG:4326", "-te", decimal(b[0]), decimal(b[1]), decimal(b[2]), decimal(b[3]),
-		"-tr", "0.000833333333", "0.000833333333", "-tap", "-ot", "Float32", "-r", "bilinear", "-dstnodata", "-32768",
-		"-cutline", cutline, "-dstalpha", "-co", "COMPRESS=DEFLATE", "-co", "BIGTIFF=IF_SAFER", vrt, target)
+	resolution := strconv.FormatFloat(terrainResolution, 'f', -1, 64)
+	return r.gdal(ctx, "gdalwarp", "-overwrite", "-t_srs", "EPSG:3857", "-te", decimal(b[0]), decimal(b[1]), decimal(b[2]), decimal(b[3]),
+		"-tr", resolution, resolution, "-et", "0", "-ot", "Float32", "-r", "cubicspline", "-dstnodata", "-32768",
+		"-cutline", cutline, "-dstalpha", "-co", "TILED=YES", "-co", "BLOCKXSIZE=512", "-co", "BLOCKYSIZE=512",
+		"-co", "COMPRESS=DEFLATE", "-co", "PREDICTOR=3",
+		"-co", "BIGTIFF=IF_SAFER", vrt, target)
 }
 
 func (r *run) terrainRGB(ctx context.Context, input, output string) error {
 	encoded := "floor(clip((where(A==-32768,0,A)+10000)*10,0,16777215)+0.5)"
-	raw := output + ".tif"
-	args := []string{"-A", input, "-B", input, "--B_band=2", "--type=Byte", "--hideNoData", "--NoDataValue=none",
-		"--co=COMPRESS=DEFLATE", "--co=BIGTIFF=IF_SAFER", "--calc=floor(" + encoded + "/65536)",
-		"--calc=floor(" + encoded + "/256)%256", "--calc=" + encoded + "%256", "--calc=where(B>0,255,0)", "--outfile=" + raw, "--overwrite"}
-	if err := r.gdal(ctx, "gdal_calc.py", args...); err != nil {
-		return err
-	}
-	return r.gdal(ctx, "gdal_translate", "-colorinterp", "red,green,blue,alpha", "-co", "COMPRESS=DEFLATE", "-co", "BIGTIFF=IF_SAFER", raw, output)
+	return r.gdal(ctx, "gdal_calc.py", "-A", input, "-B", input, "--B_band=2", "--type=Byte", "--hideNoData", "--NoDataValue=none",
+		"--co=TILED=YES", "--co=BLOCKXSIZE=512", "--co=BLOCKYSIZE=512", "--co=PHOTOMETRIC=RGB", "--co=ALPHA=YES",
+		"--co=COMPRESS=DEFLATE", "--co=BIGTIFF=IF_SAFER", "--calc=floor("+encoded+"/65536)",
+		"--calc=floor("+encoded+"/256)%256", "--calc="+encoded+"%256", "--calc=where(B>0,255,0)", "--outfile="+output, "--overwrite")
 }

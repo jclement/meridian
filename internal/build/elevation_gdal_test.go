@@ -2,7 +2,11 @@ package build
 
 import (
 	"bytes"
+	"database/sql"
 	"fmt"
+	"image"
+	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -119,4 +123,144 @@ func TestGDALElevationMatchesSerial(t *testing.T) {
 
 func fixtureHeight(lat, lon int) int {
 	return 100 + 10*(lat+1) + 20*(lon+1)
+}
+
+func TestGDALTerrainGridAndSeams(t *testing.T) {
+	if os.Getenv("MERIDIAN_GDAL_FIXTURE") != "1" {
+		t.Skip("GDAL fixture runs in the worker image with mise run test:e2e")
+	}
+	ctx := t.Context()
+	stage := t.TempDir()
+	var log bytes.Buffer
+	// Two patches share an interior edge at longitude zero. Their z11
+	// sample tiles are inside coverage and away from all source edges.
+	coverage := geo.Rectangle([4]float64{-.20, .10, .20, .42}).AsGeometry()
+	render := &run{stage: stage, log: &log, coverage: coverage, terrainWorkers: 1}
+	source := filepath.Join(stage, "source.tif")
+	if err := render.gdal(ctx, "python3", "-c", `
+from osgeo import gdal, osr
+import numpy as np
+import sys
+
+n = 1200
+source = gdal.GetDriverByName('GTiff').Create(sys.argv[1], n, n, 1, gdal.GDT_Float32)
+srs = osr.SpatialReference()
+srs.ImportFromEPSG(4326)
+source.SetProjection(srs.ExportToWkt())
+source.SetGeoTransform([-.5, 1/n, 0, .75, 0, -1/n])
+lon = -.5 + (np.arange(n)[None, :] + .5)/n
+lat = .75 - (np.arange(n)[:, None] + .5)/n
+band = source.GetRasterBand(1)
+band.SetNoDataValue(-32768)
+band.WriteArray(1250 + 140*np.sin(lon*12)*np.cos(lat*27) + 25*np.sin((lon+lat)*41))
+source.FlushCache()
+`, source); err != nil {
+		t.Fatalf("creating hilly DEM: %v\n%s", err, &log)
+	}
+	var err error
+	render.patches, err = render.planTerrainPatches(ctx)
+	if err != nil || len(render.patches) != 2 {
+		t.Fatalf("fixture needs two patches, got %d: %v", len(render.patches), err)
+	}
+	mbtiles := filepath.Join(stage, "terrain.mbtiles")
+	if err := render.packTerrain(ctx, source, mbtiles); err != nil {
+		t.Fatalf("rendering fixture: %v\n%s", err, &log)
+	}
+	db, err := sql.Open("sqlite", mbtiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	// Warp both tile windows at once as a reference without an internal seam.
+	const westX, y = 1023, 1022
+	x0 := westX*terrainTileSpan - mercatorEdge
+	y0 := mercatorEdge - y*terrainTileSpan
+	cutline := filepath.Join(stage, "reference-cutline.geojson")
+	if err := writeCutline(cutline, coverage); err != nil {
+		t.Fatal(err)
+	}
+	meters, rgb := filepath.Join(stage, "reference-meters.tif"), filepath.Join(stage, "reference-rgb.tif")
+	if err := render.clipDEM(ctx, source, meters, cutline,
+		[4]float64{x0, y0 - terrainTileSpan, x0 + 2*terrainTileSpan, y0}); err != nil {
+		t.Fatalf("warping seam reference: %v\n%s", err, &log)
+	}
+	if err := render.terrainRGB(ctx, meters, rgb); err != nil {
+		t.Fatalf("encoding seam reference: %v\n%s", err, &log)
+	}
+	for i := range 2 {
+		x := westX + i
+		var body []byte
+		if err := db.QueryRowContext(ctx, `SELECT tile_data FROM tiles
+			WHERE zoom_level=? AND tile_column=? AND tile_row=?`, terrainMaxZoom, x, (1<<terrainMaxZoom)-1-y).Scan(&body); err != nil {
+			t.Fatal(err)
+		}
+		tile, _, err := image.Decode(bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertOpaqueTerrain(t, tile)
+		ref := filepath.Join(stage, fmt.Sprintf("reference-%d.png", x))
+		if err := render.gdal(ctx, "gdal_translate", "-of", "PNG", "-srcwin", strconv.Itoa(i*terrainTileSize), "0",
+			strconv.Itoa(terrainTileSize), strconv.Itoa(terrainTileSize), rgb, ref); err != nil {
+			t.Fatalf("reading reference window: %v\n%s", err, &log)
+		}
+		refBytes, err := os.ReadFile(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := png.Decode(bytes.NewReader(refBytes))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for py := range terrainTileSize {
+			for px := range terrainTileSize {
+				if terrainPixel(tile, px, py) != terrainPixel(want, px, py) {
+					t.Fatalf("tile %d pixel %d,%d differs from the continuous warp", x, px, py)
+				}
+			}
+		}
+		for _, columns := range []bool{false, true} {
+			repeats := 0
+			for line := 1; line < terrainTileSize; line++ {
+				if identicalTerrainLines(tile, line, columns) {
+					repeats++
+				}
+			}
+			if repeats > (terrainTileSize-1)*3/100 {
+				t.Errorf("tile %d repeats %d of %d adjacent lines (columns=%t)", x, repeats, terrainTileSize-1, columns)
+			}
+		}
+		for _, px := range []int{0, 117, 256, terrainTileSize - 1} {
+			for _, py := range []int{71, 256, 449} {
+				lon := (x0 + (float64(i*terrainTileSize+px)+.5)*terrainResolution) / mercatorEdge * 180
+				lat := math.Atan(math.Sinh((y0-(float64(py)+.5)*terrainResolution)/6378137)) * 180 / math.Pi
+				expected := 1250 + 140*math.Sin(lon*12)*math.Cos(lat*27) + 25*math.Sin((lon+lat)*41)
+				height := float64(terrainPixel(tile, px, py))*.1 - 10000
+				// One metre covers the spline's smoothing on this smooth DEM,
+				// as well as the 0.1 m Terrain-RGB quantization.
+				if math.Abs(height-expected) > 1 {
+					t.Errorf("tile %d pixel %d,%d = %.2f m, want %.2f m", x, px, py, height, expected)
+				}
+			}
+		}
+	}
+}
+
+func terrainPixel(tile image.Image, x, y int) uint32 {
+	r, g, b, _ := tile.At(x, y).RGBA()
+	return (r>>8)<<16 | (g>>8)<<8 | b>>8
+}
+
+func identicalTerrainLines(tile image.Image, line int, columns bool) bool {
+	for sample := range terrainTileSize {
+		if columns {
+			if terrainPixel(tile, line, sample) != terrainPixel(tile, line-1, sample) {
+				return false
+			}
+		} else if terrainPixel(tile, sample, line) != terrainPixel(tile, sample, line-1) {
+			return false
+		}
+	}
+	return true
 }

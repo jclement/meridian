@@ -32,6 +32,8 @@ type generation struct {
 	name    string
 }
 
+func (g generation) id() string { return strings.TrimSuffix(g.name, ".pmtiles") }
+
 type Tiles struct {
 	path    string
 	mu      sync.RWMutex
@@ -69,7 +71,7 @@ func (t *Tiles) Loaded() map[string]LoadedArchive {
 	defer t.mu.RUnlock()
 	loaded := make(map[string]LoadedArchive, len(t.current))
 	for name, generation := range t.current {
-		loaded[name] = LoadedArchive{ID: strings.TrimSuffix(generation.name, ".pmtiles"), Coverage: generation.archive.coverage}
+		loaded[name] = LoadedArchive{ID: generation.id(), Coverage: generation.archive.coverage}
 	}
 	return loaded
 }
@@ -201,7 +203,8 @@ func (h handler) tileJSON(w http.ResponseWriter, r *http.Request) {
 		data["coverage"] = json.RawMessage(g.archive.coverageJSON)
 	}
 	ext, _, _ := tileFormat(name, g.archive.Header.TileType)
-	data["tiles"] = []string{WithKey(h.base+"/tiles/"+name+"/{z}/{x}/{y}."+ext, r)}
+	template := h.base + "/tiles/" + name + "/{z}/{x}/{y}." + ext + "?v=" + url.QueryEscape(g.id())
+	data["tiles"] = []string{WithKey(template, r)}
 	data["attribution"] = BasemapAttribution
 	if name == "terrain" {
 		data["encoding"] = "mapbox"
@@ -214,7 +217,11 @@ func (h handler) tileJSON(w http.ResponseWriter, r *http.Request) {
 // WithKey carries the caller's URL key into an asset URL without escaping template braces.
 func WithKey(address string, r *http.Request) string {
 	if key := r.URL.Query().Get("key"); key != "" {
-		return address + "?key=" + url.QueryEscape(key)
+		separator := "?"
+		if strings.Contains(address, "?") {
+			separator = "&"
+		}
+		return address + separator + "key=" + url.QueryEscape(key)
 	}
 	return address
 }

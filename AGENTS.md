@@ -54,8 +54,11 @@ Raw tiles: `GET /tiles/basemap/{z}/{x}/{y}.mvt` (also `.pbf`, z0–14), and
 `GET /tiles/terrain/{z}/{x}/{y}.png` or `.webp` (use the TileJSON template, z0–11).
 Empty tiles intersecting coverage return 204. New builds return 404 for tiles outside the
 coverage polygons and expose the polygons as `coverage` in TileJSON. The standard `bounds`
-field encloses all pieces. Older archives without polygons use archive bounds. Cloudflare copies cached by URL can survive a
-key revocation until their cache lifetime expires. A configured global CORS allowlist or
+field encloses all pieces. Older archives without polygons use archive bounds. TileJSON
+includes the live generation as `v` in every tile URL and preserves any query-string key.
+Keep the full template so clients fetch fresh tiles after a publish. A direct tile request
+serves the current generation regardless of `v`. Cloudflare copies cached by URL can
+survive a key revocation until their cache lifetime expires. A configured global CORS allowlist or
 a key-specific origin list makes responses private and uncacheable at the edge. Without a
 global CORS allowlist, public API responses send `Access-Control-Allow-Origin: *` and
 support credential-free CORS.
