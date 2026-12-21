@@ -758,10 +758,10 @@ docker/                Dockerfile (serve), Dockerfile.worker
   credentialed CORS and emits `Access-Control-Allow-Origin: *` even for requests
   without an Origin header. Global CORS origin lists and origin-scoped keys disable edge
   caching. Policies are cached for five seconds and key results (including misses) for ten
-  seconds. A per-IP bucket gates key cache misses before SQLite. Positive cache hits perform
-  an indexed read by key ID to detect revocations from either the admin API or the CLI.
-  One shared policy refresh runs independently of the bucket and leaves the cache lock free
-  during the query. Admin edits invalidate the local cache immediately.
+  seconds. A per-IP bucket gates key cache misses before SQLite. One shared policy refresh
+  runs independently of that bucket and leaves the cache lock free during the query.
+  Admin API mutations invalidate the local cache immediately. CLI deletions take effect
+  when the cached key expires, within about ten seconds.
 - Admin cookies are signed with the persisted secret and current password hash so a password
   change invalidates prior sessions. Admin mutation requests with an Origin require the
   configured public origin. CLI key creation prints plaintext once to stdout.

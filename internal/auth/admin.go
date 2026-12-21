@@ -238,6 +238,7 @@ func (a *Admin) deleteKey(w http.ResponseWriter, r *http.Request) {
 		adminError(w, err)
 		return
 	}
+	a.invalidateAccess()
 	w.WriteHeader(204)
 }
 

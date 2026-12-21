@@ -198,8 +198,10 @@ Unix seconds. Job logs stream at `GET /admin/api/jobs/{id}/log`.
 Published generations in `GET /admin/api/datasets` can include `source_hosts`, the hostnames
 of the inputs used by that build.
 Operators can permanently revoke a key with `DELETE /admin/api/keys/{id}` or the local
-`meridian admin delete-key <id>` command. The HTTP route uses the admin session and same-origin
-checks and returns 204 on success or 404 for an unknown ID. Historical usage is retained.
+`meridian admin delete-key <id>` command. The HTTP route uses the admin session and
+same-origin checks, revokes access immediately at the gateway, and returns 204 on success
+or 404 for an unknown ID. Shell deletion takes effect at the gateway within about 10 seconds
+as cached entries expire. Historical usage is retained.
 A failed job with `retryable: true` can be queued for publication using the existing
 `POST /admin/api/datasets/{name}/build` with JSON `{"retry_publish":123}`. The same admin
 session and origin checks apply. A successful request returns the original job ID.

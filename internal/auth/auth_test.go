@@ -323,16 +323,18 @@ func TestPolicyRefreshDoesNotConsumeLookupBudget(t *testing.T) {
 	}
 }
 
-func TestPolicyRefreshLeavesCachedMissesAvailable(t *testing.T) {
+func TestPolicyRefreshLeavesCachedKeysAvailable(t *testing.T) {
 	store := testStore(t)
 	access := &Access{Store: store}
-	token := fmt.Sprintf("mrd_%032d", 0)
+	_, token, err := store.CreateKey(t.Context(), KeyInput{Name: "known", Groups: []string{"tiles"}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	req := httptest.NewRequest("GET", "/tiles", nil).WithContext(t.Context())
-	if _, err := access.key(req, token); !MissingKey(err) {
-		t.Fatalf("caching missing key: %v", err)
+	if _, err := access.key(req, token); err != nil {
+		t.Fatal(err)
 	}
 	// The test store allows one connection. Occupy it to block SQLite during refresh.
-	// A cached miss can still return while a positive hit needs a revocation check.
 	connection, err := store.DB.Conn(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -359,11 +361,11 @@ func TestPolicyRefreshLeavesCachedMissesAvailable(t *testing.T) {
 	go func() { _, err := access.key(req, token); cachedDone <- err }()
 	select {
 	case err := <-cachedDone:
-		if !MissingKey(err) {
-			t.Fatalf("cached miss: %v", err)
+		if err != nil {
+			t.Fatal(err)
 		}
 	case <-deadline:
-		t.Fatal("cached miss was blocked by the policy query")
+		t.Fatal("cached key was blocked by the policy query")
 	}
 	if err := connection.Close(); err != nil {
 		t.Fatal(err)

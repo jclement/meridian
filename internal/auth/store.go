@@ -186,12 +186,6 @@ func (s Store) keyByHash(ctx context.Context, hash [sha256.Size]byte) (Key, erro
 	return scanKey(s.readDB().QueryRowContext(ctx, "SELECT "+keyColumns+" FROM api_keys WHERE hash=? AND deleted=0", hash[:]))
 }
 
-func (s Store) keyExists(ctx context.Context, id int64) (bool, error) {
-	var exists bool
-	err := s.readDB().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM api_keys WHERE id=? AND deleted=0)", id).Scan(&exists)
-	return exists, err
-}
-
 // ListKeys returns operator-visible key metadata.
 func (s Store) ListKeys(ctx context.Context) ([]Key, error) {
 	rows, err := s.readDB().QueryContext(ctx, "SELECT "+keyColumns+" FROM api_keys WHERE deleted=0 ORDER BY id DESC")

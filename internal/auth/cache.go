@@ -1,4 +1,4 @@
-// Short-lived authorization caches avoid repeated policy and key metadata lookups.
+// Short-lived authorization caches keep hot tile traffic off SQLite and bound miss storage.
 package auth
 
 import (
@@ -88,20 +88,7 @@ func (a *Access) key(r *http.Request, token string) (Key, error) {
 	revision := a.cache.revision
 	a.cache.mu.Unlock()
 	if found && now.Before(cached.expires) {
-		if cached.err != nil {
-			return Key{}, cached.err
-		}
-		// An operator can delete a key from another process. Check the row by
-		// ID even when its metadata is cached.
-		exists, err := a.Store.keyExists(r.Context(), cached.key.ID)
-		if err != nil {
-			return Key{}, err
-		}
-		if exists {
-			return cached.key, nil
-		}
-		a.cacheKey(hash, cachedKey{err: sql.ErrNoRows, expires: cached.expires}, revision)
-		return Key{}, sql.ErrNoRows
+		return cached.key, cached.err
 	}
 	if retry := a.lookups.take(ClientIP(r, a.TrustCloudflare), lookupRate, now); retry != 0 {
 		return Key{}, lookupLimited(retry)

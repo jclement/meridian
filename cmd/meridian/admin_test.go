@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jclement/meridian/internal/auth"
@@ -29,52 +30,58 @@ func runOperator(t *testing.T, args ...string) (string, error) {
 func TestAdminDeleteKey(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("MERIDIAN_DATA_DIR", dir)
-	out, err := runOperator(t, "create-key", "--name", "Local operator key", "--json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var created struct {
-		auth.Key
-		Secret string `json:"secret"`
-	}
-	if err := json.Unmarshal([]byte(out), &created); err != nil {
-		t.Fatal(err)
-	}
-	reader, err := db.OpenReader(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Close()
-	store := auth.Store{Reader: reader}
-	access := &auth.Access{Store: store}
-	handler := access.Guard("tiles", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	status := func() int {
-		req := httptest.NewRequest("GET", "/tiles/test", nil)
-		req.Header.Set("X-API-Key", created.Secret)
-		res := httptest.NewRecorder()
-		handler(res, req)
-		return res.Code
-	}
-	if got := status(); got != 204 {
-		t.Fatalf("warming the gateway key cache: %d", got)
-	}
-	id := strconv.FormatInt(created.ID, 10)
-	if out, err := runOperator(t, "delete-key", id); err != nil || out != id+"\n" {
-		t.Fatalf("delete-key = %q, %v", out, err)
-	}
-	if got := status(); got != 401 {
-		t.Fatalf("gateway accepted a cached key after CLI deletion: %d", got)
-	}
-	if keys, err := store.ListKeys(t.Context()); err != nil || len(keys) != 0 {
-		t.Fatalf("listing keys after CLI deletion: %+v, %v", keys, err)
-	}
-	for _, invalid := range []string{id, "0", "invalid"} {
-		if _, err := runOperator(t, "delete-key", invalid); err == nil {
-			t.Errorf("delete-key accepted %q", invalid)
+	synctest.Test(t, func(t *testing.T) {
+		out, err := runOperator(t, "create-key", "--name", "Local operator key", "--json")
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
+		var created struct {
+			auth.Key
+			Secret string `json:"secret"`
+		}
+		if err := json.Unmarshal([]byte(out), &created); err != nil {
+			t.Fatal(err)
+		}
+		reader, err := db.OpenReader(t.Context(), dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Close()
+		store := auth.Store{Reader: reader}
+		access := &auth.Access{Store: store}
+		handler := access.Guard("tiles", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		status := func() int {
+			req := httptest.NewRequest("GET", "/tiles/test", nil)
+			req.Header.Set("X-API-Key", created.Secret)
+			res := httptest.NewRecorder()
+			handler(res, req)
+			return res.Code
+		}
+		if got := status(); got != 204 {
+			t.Fatalf("warming the gateway key cache: %d", got)
+		}
+		id := strconv.FormatInt(created.ID, 10)
+		if out, err := runOperator(t, "delete-key", id); err != nil || out != id+"\n" {
+			t.Fatalf("delete-key = %q, %v", out, err)
+		}
+		if got := status(); got != 204 {
+			t.Fatalf("gateway did not reuse the cached key before expiration: %d", got)
+		}
+		time.Sleep(10 * time.Second)
+		if got := status(); got != 401 {
+			t.Fatalf("gateway accepted a deleted key after cache expiration: %d", got)
+		}
+		if keys, err := store.ListKeys(t.Context()); err != nil || len(keys) != 0 {
+			t.Fatalf("listing keys after CLI deletion: %+v, %v", keys, err)
+		}
+		for _, invalid := range []string{id, "0", "invalid"} {
+			if _, err := runOperator(t, "delete-key", invalid); err == nil {
+				t.Errorf("delete-key accepted %q", invalid)
+			}
+		}
+	})
 }
 
 func TestAdminBuildAndJobs(t *testing.T) {
