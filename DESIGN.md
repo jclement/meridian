@@ -408,6 +408,8 @@ Never write a row per tile request. The serve process aggregates in memory and f
 
 - `usage_hourly(hour, key_id NULL=public, grp, status_class, country, requests, bytes)` —
   country from `CF-IPCountry` (when trusted), else `XX`.
+  Deleting a key retains an anonymous row with the original ID so stored and pending usage
+  keep their association. The dashboard labels that traffic as **Deleted key**.
 - `tile_heat(day, z8_x, z8_y, requests)` — every tile request attributed to its z8 ancestor
   (higher z clamped; z<8 spread to its z8 children is unnecessary — attribute to the
   tile's centre). This is "what's being downloaded, where".
@@ -433,10 +435,11 @@ data age, size, next scheduled refresh).
   invalidates all existing admin cookies.
 - Pages: **Dashboard** (§7), **Datasets** (status, schedule editor, build now, rollback, job
   history with live log), **Coverage** (Geofabrik region picker on a map; shows estimated
-  download size and estimated disk/RAM for the selection), **API keys** (create/edit/disable,
+  download size and estimated disk/RAM for the selection), **API keys** (create/edit/disable/delete,
   per-key usage sparkline), **Access** (per-group public/key policy, rate limits, CORS),
   **System** (disk free per data dir, memory, Valhalla status, versions, config summary).
-- `meridian admin create-key --name … --groups tiles,routing` CLI for scripting.
+- `meridian admin create-key --name … --groups tiles,routing` and
+  `meridian admin delete-key <id>` CLI for scripting.
 
 ## 9. Configuration (environment)
 
@@ -755,9 +758,10 @@ docker/                Dockerfile (serve), Dockerfile.worker
   credentialed CORS and emits `Access-Control-Allow-Origin: *` even for requests
   without an Origin header. Global CORS origin lists and origin-scoped keys disable edge
   caching. Policies are cached for five seconds and key results (including misses) for ten
-  seconds. A per-IP bucket gates key cache misses before SQLite. One shared policy refresh
-  runs independently of that bucket and leaves the cache lock free during the query.
-  Admin edits invalidate the local cache immediately.
+  seconds. A per-IP bucket gates key cache misses before SQLite. Positive cache hits perform
+  an indexed read by key ID to detect revocations from either the admin API or the CLI.
+  One shared policy refresh runs independently of the bucket and leaves the cache lock free
+  during the query. Admin edits invalidate the local cache immediately.
 - Admin cookies are signed with the persisted secret and current password hash so a password
   change invalidates prior sessions. Admin mutation requests with an Origin require the
   configured public origin. CLI key creation prints plaintext once to stdout.

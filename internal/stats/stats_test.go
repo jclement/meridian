@@ -45,6 +45,49 @@ func TestUsageRollups(t *testing.T) {
 	}
 }
 
+func TestDeletedKeyUsage(t *testing.T) {
+	ctx := t.Context()
+	database, err := db.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	store := auth.Store{DB: database}
+	input := auth.KeyInput{Name: "Old test key", Groups: []string{"tiles"}}
+	key, _, err := store.CreateKey(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage := New(database, database)
+	now := time.Now()
+	request := event{KeyID: key.ID, Group: "tiles", Country: "CA", Status: 200, Bytes: 42, Units: 1, Layer: "tiles", Cell: cell{1, 2}}
+	usage.add(now, request)
+	if err := usage.flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// A pending request must still flush with the original key ID after deletion.
+	usage.add(now, request)
+	if err := store.DeleteKey(ctx, key.ID); err != nil {
+		t.Fatal(err)
+	}
+	replacement, _, err := store.CreateKey(ctx, input)
+	if err != nil || replacement.ID == key.ID {
+		t.Fatalf("replacement key = %+v, %v", replacement, err)
+	}
+	if err := usage.flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	view, err := usage.query(ctx, "24h", now)
+	if err != nil || len(view.Usage) != 1 || view.Usage[0].KeyID != key.ID || view.Usage[0].Requests != 2 ||
+		view.Usage[0].Bytes != 84 || len(view.Tiles) != 1 || view.Tiles[0].Requests != 2 {
+		t.Fatalf("historical usage = %+v, %v", view, err)
+	}
+	public, err := usage.PublicUsage(ctx, now)
+	if err != nil || public.Today != 2 || public.TilesServed != 2 {
+		t.Fatalf("public totals = %+v, %v", public, err)
+	}
+}
+
 func TestPublicUsageWindows(t *testing.T) {
 	database, err := db.Open(t.Context(), t.TempDir())
 	if err != nil {

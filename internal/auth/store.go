@@ -183,12 +183,18 @@ func (s Store) Key(ctx context.Context, token string) (Key, error) {
 }
 
 func (s Store) keyByHash(ctx context.Context, hash [sha256.Size]byte) (Key, error) {
-	return scanKey(s.readDB().QueryRowContext(ctx, "SELECT "+keyColumns+" FROM api_keys WHERE hash=?", hash[:]))
+	return scanKey(s.readDB().QueryRowContext(ctx, "SELECT "+keyColumns+" FROM api_keys WHERE hash=? AND deleted=0", hash[:]))
+}
+
+func (s Store) keyExists(ctx context.Context, id int64) (bool, error) {
+	var exists bool
+	err := s.readDB().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM api_keys WHERE id=? AND deleted=0)", id).Scan(&exists)
+	return exists, err
 }
 
 // ListKeys returns operator-visible key metadata.
 func (s Store) ListKeys(ctx context.Context) ([]Key, error) {
-	rows, err := s.readDB().QueryContext(ctx, "SELECT "+keyColumns+" FROM api_keys ORDER BY id DESC")
+	rows, err := s.readDB().QueryContext(ctx, "SELECT "+keyColumns+" FROM api_keys WHERE deleted=0 ORDER BY id DESC")
 	if err != nil {
 		return nil, err
 	}
@@ -210,8 +216,26 @@ func (s Store) UpdateKey(ctx context.Context, id int64, input KeyInput) (Key, er
 		return Key{}, err
 	}
 	return scanKey(s.DB.QueryRowContext(ctx, `UPDATE api_keys SET name=?,note=?,groups_json=?,origins_json=?,
-		rate_limit=?,enabled=?,expires=? WHERE id=? RETURNING `+keyColumns, input.Name, input.Note,
+		rate_limit=?,enabled=?,expires=? WHERE id=? AND deleted=0 RETURNING `+keyColumns, input.Name, input.Note,
 		encodeList(input.Groups), encodeList(input.Origins), input.RateLimit, input.Enabled, input.Expires, id))
+}
+
+// DeleteKey revokes and anonymizes a credential while preserving its usage ID.
+func (s Store) DeleteKey(ctx context.Context, id int64) error {
+	// The placeholder satisfies the unique, non-null hash column and is shorter
+	// than the 32-byte hash of a real credential.
+	result, err := s.DB.ExecContext(ctx, `UPDATE api_keys SET
+		hash=CAST('deleted:' || id AS BLOB), prefix='', name='Deleted key', note='',
+		groups_json='[]', origins_json='[]', rate_limit=1, enabled=0, created=0,
+		last_used=NULL, expires=NULL, deleted=1 WHERE id=? AND deleted=0`, id)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err == nil && changed == 0 {
+		return sql.ErrNoRows
+	}
+	return err
 }
 
 // Policy retrieves the group modes and public limits.

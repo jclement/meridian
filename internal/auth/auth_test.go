@@ -99,6 +99,65 @@ func TestAdminLogin(t *testing.T) {
 	}
 }
 
+func TestAdminDeleteKey(t *testing.T) {
+	store := testStore(t)
+	key, token, err := store.CreateKey(t.Context(), KeyInput{Name: "test key", Groups: []string{"tiles"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const origin = "https://maps.example.org"
+	operator, err := NewAdmin(t.Context(), store, "a-test-password-123", "", origin, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	access := &Access{Store: store}
+	mux := http.NewServeMux()
+	operator.Register(mux, access)
+	mux.HandleFunc("GET /tiles/test", access.Guard("tiles", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})))
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, httptest.NewRequest("POST", "/admin/api/login", strings.NewReader(`{"username":"admin","password":"a-test-password-123"}`)))
+	cookies := response.Result().Cookies()
+	if response.Code != http.StatusOK || len(cookies) != 1 {
+		t.Fatalf("login = %d, %s", response.Code, response.Body.String())
+	}
+	keyPath := fmt.Sprintf("/admin/api/keys/%d", key.ID)
+	for _, step := range []struct {
+		method, path, origin string
+		session              bool
+		status               int
+	}{
+		{"GET", "/tiles/test", "", false, 204},
+		{"DELETE", keyPath, origin, false, 401},
+		{"DELETE", keyPath, "https://unrelated.example.org", true, 403},
+		{"DELETE", keyPath + "0", origin, true, 404},
+		{"GET", "/tiles/test", "", false, 204},
+		{"DELETE", keyPath, origin, true, 204},
+		{"GET", "/tiles/test", "", false, 401},
+		{"DELETE", keyPath, origin, true, 404},
+		{"PUT", keyPath, origin, true, 404},
+	} {
+		req := httptest.NewRequest(step.method, step.path, strings.NewReader(`{"name":"restored","groups":["tiles"]}`))
+		req.Header.Set("X-API-Key", token)
+		req.Header.Set("Origin", step.origin)
+		if step.session {
+			req.AddCookie(cookies[0])
+		}
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, req)
+		if res.Code != step.status {
+			t.Fatalf("%s %s = %d, want %d: %s", step.method, step.path, res.Code, step.status, res.Body.String())
+		}
+	}
+	access.flush()
+	var deleted bool
+	var lastUsed *int64
+	if err := store.DB.QueryRow("SELECT deleted,last_used FROM api_keys WHERE id=?", key.ID).Scan(&deleted, &lastUsed); err != nil || !deleted || lastUsed != nil {
+		t.Fatalf("deleted row after flushing last use: deleted=%t last_used=%v err=%v", deleted, lastUsed, err)
+	}
+}
+
 func TestKeyImportPreviewAndCreate(t *testing.T) {
 	store := testStore(t)
 	operator, err := NewAdmin(t.Context(), store, "a-test-password-123", "", "http://localhost:8080", false)
@@ -264,18 +323,16 @@ func TestPolicyRefreshDoesNotConsumeLookupBudget(t *testing.T) {
 	}
 }
 
-func TestPolicyRefreshLeavesCachedKeysAvailable(t *testing.T) {
+func TestPolicyRefreshLeavesCachedMissesAvailable(t *testing.T) {
 	store := testStore(t)
 	access := &Access{Store: store}
-	_, token, err := store.CreateKey(t.Context(), KeyInput{Name: "known", Groups: []string{"tiles"}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	token := fmt.Sprintf("mrd_%032d", 0)
 	req := httptest.NewRequest("GET", "/tiles", nil).WithContext(t.Context())
-	if _, err := access.key(req, token); err != nil {
-		t.Fatal(err)
+	if _, err := access.key(req, token); !MissingKey(err) {
+		t.Fatalf("caching missing key: %v", err)
 	}
 	// The test store allows one connection. Occupy it to block SQLite during refresh.
+	// A cached miss can still return while a positive hit needs a revocation check.
 	connection, err := store.DB.Conn(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -302,11 +359,11 @@ func TestPolicyRefreshLeavesCachedKeysAvailable(t *testing.T) {
 	go func() { _, err := access.key(req, token); cachedDone <- err }()
 	select {
 	case err := <-cachedDone:
-		if err != nil {
-			t.Fatal(err)
+		if !MissingKey(err) {
+			t.Fatalf("cached miss: %v", err)
 		}
 	case <-deadline:
-		t.Fatal("cached key was blocked by the policy query")
+		t.Fatal("cached miss was blocked by the policy query")
 	}
 	if err := connection.Close(); err != nil {
 		t.Fatal(err)

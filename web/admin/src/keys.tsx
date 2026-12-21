@@ -1,6 +1,6 @@
 // Key management shows a plaintext credential once and uses the rollups for activity.
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Check, ClipboardCopy, Download, KeyRound, Pencil, Plus, Power } from 'lucide-react'
+import { Check, ClipboardCopy, Download, KeyRound, Pencil, Plus, Power, Trash2 } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { KeyImport } from './key-import'
 import { admin, groups, type Group, type KeyCreated, type KeyInput, type KeyRecord, type Usage, useAdmin } from './api'
@@ -12,11 +12,16 @@ export function Keys() {
   const [editing, setEditing] = useState<KeyRecord | 'new'>()
   const [secret, setSecret] = useState<KeyCreated>()
   const [disable, setDisable] = useState<KeyRecord>()
+  const [deleting, setDeleting] = useState<KeyRecord>()
   const [importing, setImporting] = useState(false)
   const queries = useQueryClient()
   const update = useMutation({
     mutationFn: (key: KeyRecord) => admin<KeyRecord>(`/keys/${key.id}`, 'PUT', { ...keyInput(key), enabled: false }),
     onSuccess: () => { setDisable(undefined); void queries.invalidateQueries({ queryKey: ['/keys'] }) },
+  })
+  const remove = useMutation({
+    mutationFn: (key: KeyRecord) => admin<void>(`/keys/${key.id}`, 'DELETE'),
+    onSuccess: () => { setDeleting(undefined); void queries.invalidateQueries({ queryKey: ['/keys'] }) },
   })
   const keys = query.data ?? []
   const days = [...new Set(usage.data?.usage.map(row => row.hour))].slice(-7)
@@ -40,6 +45,7 @@ export function Keys() {
           <td><div className="toolbar">
             <button aria-label={`Edit ${key.name}`} onClick={() => setEditing(key)}><Pencil size={14} /></button>
             {key.enabled && <button aria-label={`Disable ${key.name}`} onClick={() => setDisable(key)}><Power size={14} /></button>}
+            <button className="danger" aria-label={`Delete ${key.name}`} onClick={() => { remove.reset(); setDeleting(key) }}><Trash2 size={14} /></button>
           </div></td>
         </tr>)}</tbody>
       </table></div> : <Empty>{query.isPending ? 'Loading keys…' : <button onClick={() => setEditing('new')}><KeyRound size={15} />Create the first API key</button>}</Empty>}
@@ -51,6 +57,11 @@ export function Keys() {
       <p>New gateway requests using this key will be denied. Edge-cached tiles can remain accessible until they expire.</p>
       <div className="toolbar"><button onClick={() => setDisable(undefined)}>Cancel</button><button className="danger" disabled={update.isPending} onClick={() => update.mutate(disable)}>Disable key</button></div>
       <ErrorText error={update.error} />
+    </Modal>}
+    {deleting && <Modal title={`Delete ${deleting.name}?`} onClose={() => setDeleting(undefined)}>
+      <p>Apps using it stop working. This cannot be undone.</p>
+      <div className="toolbar"><button onClick={() => setDeleting(undefined)}>Cancel</button><button className="danger" disabled={remove.isPending} onClick={() => remove.mutate(deleting)}>Delete key</button></div>
+      <ErrorText error={remove.error} />
     </Modal>}
   </>
 }

@@ -63,7 +63,7 @@ export function Dashboard() {
       <Panel title="Response status"><StatusMix rows={records} requests={requests} /></Panel>
     </div>
     <div className="overview-grid lower-grid">
-      <Panel title="Top API keys"><KeyTotals rows={records} keys={keys.data ?? []} /></Panel>
+      <Panel title="Top API keys"><KeyTotals rows={records} keys={keys.data} /></Panel>
       <Panel title="Requester countries">
         {usage.data?.countries.length ? <div className="table-wrap"><table><thead><tr><th>Country</th><th className="numeric">Requests</th></tr></thead><tbody>
           {usage.data.countries.slice(0, 12).map(row => <tr key={row.country}><td>{countryName(row.country)}</td><td className="numeric">{formatNumber(row.requests)}</td></tr>)}
@@ -107,13 +107,13 @@ function StatusMix({ rows, requests }: { rows: UsageRow[]; requests: number }) {
   </div>
 }
 
-function KeyTotals({ rows, keys }: { rows: UsageRow[]; keys: KeyRecord[] }) {
+function KeyTotals({ rows, keys }: { rows: UsageRow[]; keys?: KeyRecord[] }) {
   const totals = new Map<number, number>()
   for (const row of rows) totals.set(row.key_id, (totals.get(row.key_id) ?? 0) + row.requests)
   if (!totals.size) return <Empty>No key traffic in this window.</Empty>
   return <div className="table-wrap"><table><thead><tr><th>API key</th><th className="numeric">Requests</th></tr></thead><tbody>
     {[...totals.entries()].sort((a,b) => b[1] - a[1]).slice(0, 8).map(([id, total]) => <tr key={id}>
-      <td>{id ? keys.find(key => key.id === id)?.name ?? `Key ${id}` : 'Public traffic'}</td><td className="numeric">{formatNumber(total)}</td>
+      <td>{id ? keys?.find(key => key.id === id)?.name ?? (keys ? `Deleted key #${id}` : `Key #${id}`) : 'Public traffic'}</td><td className="numeric">{formatNumber(total)}</td>
     </tr>)}
   </tbody></table></div>
 }

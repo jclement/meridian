@@ -45,8 +45,27 @@ func adminCommand() *cobra.Command {
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), token)
 		return err
 	})
-	admin.AddCommand(create, queueBuildCommand(), listJobsCommand(), cancelJobCommand(), listDatasetsCommand(), retryPublishCommand())
+	admin.AddCommand(create, deleteKeyCommand(), queueBuildCommand(), listJobsCommand(), cancelJobCommand(), listDatasetsCommand(), retryPublishCommand())
 	return admin
+}
+
+func deleteKeyCommand() *cobra.Command {
+	command := &cobra.Command{Use: "delete-key <id>", Short: "Permanently delete an API key", Args: cobra.ExactArgs(1)}
+	command.RunE = withDatabase(false, func(cmd *cobra.Command, _ config.Config, database *sql.DB) error {
+		id, err := strconv.ParseInt(cmd.Flags().Args()[0], 10, 64)
+		if err != nil || id <= 0 {
+			return fmt.Errorf("provide a positive API key ID")
+		}
+		if err := (auth.Store{DB: database}).DeleteKey(cmd.Context(), id); err != nil {
+			if auth.MissingKey(err) {
+				return fmt.Errorf("API key %d does not exist", id)
+			}
+			return err
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), id)
+		return err
+	})
+	return command
 }
 
 func queueBuildCommand() *cobra.Command {

@@ -49,6 +49,11 @@ bypass shared caching for requests using authorization headers, and respect the 
 private and no-store directives. Changes made in the local admin UI invalidate the gateway
 cache immediately. Already-cached URL-keyed tiles can remain available for their TTL.
 
+Use **API keys** in the admin console to disable a credential temporarily or delete it
+permanently. From a shell with access to the installation's data directory, run
+`meridian admin delete-key KEY_ID`. Deletion takes effect immediately at the gateway.
+Historical traffic stays in the Overview totals and appears under **Deleted key**.
+
 ## Sizing
 
 For North America, plan for 8–16 vCPUs, 32 GiB RAM, and a 500 GB NVMe volume. Dataset storage

@@ -301,7 +301,7 @@ func (a *Access) flush() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	a.used.Range(func(key, value any) bool {
-		_, err := a.Store.DB.ExecContext(ctx, "UPDATE api_keys SET last_used=? WHERE id=? AND (last_used IS NULL OR last_used<?)", value, key, value)
+		_, err := a.Store.DB.ExecContext(ctx, "UPDATE api_keys SET last_used=? WHERE id=? AND deleted=0 AND (last_used IS NULL OR last_used<?)", value, key, value)
 		if err == nil {
 			a.used.CompareAndDelete(key, value)
 		} else {

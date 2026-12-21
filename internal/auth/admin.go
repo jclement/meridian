@@ -73,6 +73,7 @@ func (a *Admin) Register(mux *http.ServeMux, access *Access) {
 	mux.HandleFunc("POST /admin/api/keys", a.Require(a.createKey))
 	mux.HandleFunc("POST /admin/api/keys/import", a.Require(a.importKeys))
 	mux.HandleFunc("PUT /admin/api/keys/{id}", a.Require(a.updateKey))
+	mux.HandleFunc("DELETE /admin/api/keys/{id}", a.Require(a.deleteKey))
 	mux.HandleFunc("GET /admin/api/access", a.Require(a.getPolicy))
 	mux.HandleFunc("PUT /admin/api/access", a.Require(a.savePolicy))
 }
@@ -225,6 +226,19 @@ func (a *Admin) updateKey(w http.ResponseWriter, r *http.Request) {
 	}
 	a.invalidateAccess()
 	httpx.JSON(w, 200, key)
+}
+
+func (a *Admin) deleteKey(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		adminError(w, Invalid("Invalid key ID."))
+		return
+	}
+	if err := a.store.DeleteKey(r.Context(), id); err != nil {
+		adminError(w, err)
+		return
+	}
+	w.WriteHeader(204)
 }
 
 func (a *Admin) getPolicy(w http.ResponseWriter, r *http.Request) {
